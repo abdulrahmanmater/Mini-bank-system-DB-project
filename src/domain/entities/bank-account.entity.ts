@@ -1,1 +1,0 @@
-// bank-account.entity.ts

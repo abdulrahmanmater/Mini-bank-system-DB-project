@@ -1,1 +1,0 @@
-// beneficiaries.controller.ts

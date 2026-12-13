@@ -1,0 +1,170 @@
+# Business Rules — Mini Banking System
+
+## 1. Purpose
+
+This document describes the business rules that the Backend must enforce.
+
+The database schema and its constraints are documented separately in `DATABASE_SCHEMA.md`.
+
+Do not assume that a business rule is enforced by PostgreSQL unless an actual constraint, index, or trigger verifies it.
+
+## 2. Users and Roles
+
+The system supports:
+
+- CUSTOMER
+- EMPLOYEE
+- ADMIN
+
+Rules:
+
+- Each user has exactly one role.
+- An ADMIN is also an employee.
+- A CUSTOMER must have a customer record.
+- An EMPLOYEE or ADMIN must have an employee record.
+- User creation and subtype creation must succeed or fail together.
+
+## 3. Customer Registration and Approval
+
+Customer approval statuses:
+
+- PENDING
+- APPROVED
+- REJECTED
+
+Rules:
+
+- A newly registered customer requires approval.
+- Only an authorized employee can review a customer application.
+- Banking operations require an approved customer.
+- The reviewer and review time should be recorded when a decision is made.
+
+## 4. Bank Accounts
+
+Account types:
+
+- SAVINGS
+- CURRENT
+
+Account statuses:
+
+- ACTIVE
+- FROZEN
+- CLOSED
+
+Rules:
+
+- A customer cannot have more than one non-closed bank account.
+- Financial operations require an ACTIVE account.
+- An account cannot be closed while its balance is nonzero.
+- An account cannot be closed while it has pending transactions.
+- A closed account cannot be used for new financial operations.
+- Overdrafts are not allowed.
+
+## 5. Financial Transactions
+
+Transaction types:
+
+- DEPOSIT
+- WITHDRAWAL
+- TRANSFER
+- REVERSAL
+
+Transaction statuses:
+
+- PENDING
+- COMPLETED
+- FAILED
+- REVERSED
+
+General rules:
+
+- Transaction amounts must be positive.
+- Financial operations must preserve database consistency.
+- Balances and accounting records must be updated atomically.
+- Failed attempts should be recorded separately from completed financial transactions.
+- Financial records must not be hard-deleted.
+
+## 6. Deposits
+
+- Deposits are performed by authorized employees.
+- The destination account must be ACTIVE.
+- The customer must be APPROVED.
+- The deposit fee is 0 EGP.
+
+## 7. Withdrawals
+
+- Withdrawals are performed by authorized employees.
+- The source account must be ACTIVE.
+- The customer must be APPROVED.
+- The account must have enough balance to cover the withdrawal amount and fee.
+- The withdrawal fee is 10 EGP.
+
+## 8. Internal Transfers
+
+- Transfers are performed by customers.
+- Both accounts must be eligible for financial operations.
+- The sender must have enough balance to cover the transfer amount and fee.
+- The transfer fee is 10 EGP.
+- The sender pays the fee in addition to the transfer amount.
+- The daily transfer limit is 50,000 EGP.
+- Transfers must be processed atomically.
+
+Whether a saved beneficiary is mandatory for a transfer is not yet decided.
+
+## 9. Reversals
+
+- A completed transaction may be reversed by an authorized employee.
+- A reason must be provided.
+- The original financial record must not be modified to erase its accounting history.
+- The reversal must be recorded as a separate transaction linked to the original transaction.
+- The same original transaction must not be reversed more than once.
+- The reversal fee is 0 EGP.
+
+The exact permission matrix and reversal eligibility rules must be finalized before implementation.
+
+## 10. Fees and Limits
+
+Current reference values:
+
+| Operation  |    Fee |
+| ---------- | -----: |
+| Deposit    |  0 EGP |
+| Withdrawal | 10 EGP |
+| Transfer   | 10 EGP |
+| Reversal   |  0 EGP |
+
+Daily transfer limit:
+
+- 50,000 EGP.
+
+Fees and limits are configurable through the database reference tables.
+
+## 11. Double-Entry Accounting
+
+Every completed financial operation must have a balanced journal entry.
+
+The total debit must equal the total credit.
+
+The journal entry and its lines must be recorded consistently with the corresponding transaction and balance updates.
+
+The backend is responsible for enforcing journal balance because the current database does not enforce total debit = total credit.
+
+## 12. Concurrency and Idempotency
+
+- Concurrent operations must not cause negative balances.
+- Use appropriate database transactions and row locking.
+- Idempotency keys must prevent duplicate execution of supported requests.
+- A failed request must not leave partial financial changes.
+
+## 13. Unresolved Business Rules
+
+Do not invent answers for these questions:
+
+- Are beneficiaries mandatory for transfers?
+- What is the exact ADMIN permission matrix?
+- What should happen when a user is SUSPENDED?
+- What are the exact eligibility rules for reversals?
+- Which operations require employee approval or processing?
+
+Resolve these decisions before implementing affected features.
