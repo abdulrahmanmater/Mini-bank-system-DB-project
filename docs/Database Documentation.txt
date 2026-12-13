@@ -1,0 +1,432 @@
+# Mini Banking System
+## Database Documentation — Version 1.0
+
+## 1. Project Overview
+
+مشروع Mini Banking System هو نظام بنكي مصغر يسمح للعملاء بإنشاء حسابات بنكية وتنفيذ العمليات المالية الداخلية، مع وجود موظفين مسؤولين عن مراجعة العملاء وإدارة الحسابات وتنفيذ بعض العمليات.
+
+تم تصميم قاعدة البيانات باستخدام PostgreSQL، مع الاعتماد على نظام Double-Entry Bookkeeping لتسجيل العمليات المالية محاسبيًا.
+
+### نطاق المشروع
+
+- العملة المستخدمة: EGP فقط.
+- يوجد فرع افتراضي واحد.
+- أنواع الحسابات: Savings وCurrent.
+- العميل يستطيع تنفيذ التحويلات الداخلية.
+- الموظف يستطيع تنفيذ الإيداع والسحب.
+- الموظف يراجع طلبات تسجيل العملاء.
+- النظام يدعم الرسوم والحدود اليومية.
+- النظام يحتفظ بسجل للعمليات ومحاولات العمليات الفاشلة.
+
+---
+
+## 2. Database Design
+
+تتكون قاعدة البيانات من 16 جدولًا، ويمكن تقسيمها حسب وظيفتها:
+
+| المجموعة | الجداول |
+|---|---|
+| المستخدمون والصلاحيات | USERS, EMPLOYEES, CUSTOMERS |
+| الحسابات البنكية | ACCOUNT_TYPES, BANK_ACCOUNTS |
+| العمليات المالية | TRANSACTION_TYPES, TRANSACTIONS |
+| المحاسبة | LEDGER_ACCOUNTS, JOURNAL_ENTRIES, JOURNAL_ENTRY_LINES |
+| التحويلات والإعدادات | BENEFICIARIES, FEES, TRANSACTION_LIMITS |
+| المتابعة والأمان | AUDIT_LOGS, FAILED_ATTEMPTS, SESSIONS |
+
+---
+
+## 3. Tables Description
+
+### 3.1 USERS
+
+يمثل جميع مستخدمي النظام، سواء كانوا عملاء أو موظفين أو مديرين.
+
+أهم البيانات:
+- user_id: المعرف الأساسي للمستخدم.
+- full_name: الاسم الكامل.
+- email: البريد الإلكتروني.
+- password_hash: كلمة المرور بعد تشفيرها باستخدام Password Hashing.
+- phone: رقم الهاتف.
+- role: دور المستخدم.
+- status: حالة المستخدم.
+- created_at / updated_at: تاريخ الإنشاء والتحديث.
+
+كل مستخدم يمتلك Role واحدًا فقط.
+
+### 3.2 EMPLOYEES
+
+يحتوي على البيانات الوظيفية للموظفين.
+
+- user_id: المفتاح الأساسي، ويرتبط أيضًا بجدول USERS.
+- employee_number: الرقم الوظيفي.
+- job_title: المسمى الوظيفي.
+- hire_date: تاريخ التعيين.
+
+المدير Admin يُعتبر موظفًا أيضًا، ولذلك يمتلك سجلًا في USERS وسجلًا في EMPLOYEES.
+
+### 3.3 CUSTOMERS
+
+يحتوي على البيانات الإضافية الخاصة بالعملاء.
+
+- user_id: المفتاح الأساسي والمرتبط بجدول USERS.
+- national_id: الرقم القومي.
+- date_of_birth: تاريخ الميلاد.
+- address: العنوان.
+- approval_status: حالة مراجعة العميل.
+- reviewed_by: الموظف الذي راجع الطلب.
+- reviewed_at: وقت المراجعة.
+
+حالات الموافقة:
+- PENDING
+- APPROVED
+- REJECTED
+
+### 3.4 ACCOUNT_TYPES
+
+يحدد أنواع الحسابات البنكية المتاحة.
+
+- account_type_id: المعرف الأساسي.
+- name: اسم النوع.
+- description: وصف النوع.
+
+الأنواع الموجودة:
+- SAVINGS
+- CURRENT
+
+### 3.5 BANK_ACCOUNTS
+
+يمثل الحسابات البنكية الخاصة بالعملاء.
+
+- account_id: المعرف الأساسي.
+- account_number: رقم الحساب.
+- customer_id: صاحب الحساب.
+- account_type_id: نوع الحساب.
+- opened_by_employee_id: الموظف الذي فتح الحساب.
+- balance: الرصيد الحالي.
+- status: حالة الحساب.
+- opened_at: تاريخ فتح الحساب.
+- closed_at: تاريخ الإغلاق.
+
+حالات الحساب:
+- ACTIVE
+- FROZEN
+- CLOSED
+
+لا يسمح النظام بوجود أكثر من حساب غير مغلق للعميل نفسه.
+
+### 3.6 TRANSACTION_TYPES
+
+يحدد أنواع العمليات المالية.
+
+الأنواع:
+- DEPOSIT
+- WITHDRAWAL
+- TRANSFER
+- REVERSAL
+
+يُستخدم هذا الجدول لتحديد نوع العملية بدلًا من تكرار أسماء العمليات كنصوص في كل سجل.
+
+### 3.7 TRANSACTIONS
+
+يمثل كل عملية مالية يحاول المستخدم تنفيذها.
+
+- transaction_id: المعرف الأساسي.
+- transaction_type_id: نوع العملية.
+- source_account_id: الحساب المصدر.
+- destination_account_id: الحساب المستقبِل.
+- initiated_by_user_id: المستخدم الذي بدأ العملية.
+- processed_by_employee_id: الموظف المسؤول عن تنفيذها عند الحاجة.
+- amount: مبلغ العملية.
+- fee_amount: الرسوم.
+- status: حالة العملية.
+- reference_transaction_id: العملية الأصلية المرتبطة بعملية العكس.
+- idempotency_key: مفتاح منع تكرار تنفيذ الطلب.
+- description: وصف العملية.
+- created_at: تاريخ الإنشاء.
+- completed_at: تاريخ اكتمال العملية.
+
+حالات العملية:
+- PENDING
+- COMPLETED
+- FAILED
+- REVERSED
+
+بعض الحقول تكون NULL حسب نوع العملية؛ فمثلًا عملية الإيداع لا تحتاج إلى حساب مصدر للعميل.
+
+### 3.8 LEDGER_ACCOUNTS
+
+يمثل الحسابات المحاسبية المستخدمة في تسجيل الحركة المالية.
+
+الحسابات الأساسية:
+
+| Code | Name | Category |
+|---|---|---|
+| 1000 | Bank Cash | ASSET |
+| 2000 | Customer Deposits | LIABILITY |
+| 4000 | Transfer Fee Revenue | REVENUE |
+| 4100 | Withdrawal Fee Revenue | REVENUE |
+
+هذا الجدول لا يمثل حسابات العملاء البنكية؛ بل يمثل الحسابات المحاسبية التي تُسجل عليها القيود.
+
+### 3.9 JOURNAL_ENTRIES
+
+يمثل رأس القيد المحاسبي المرتبط بالعملية المالية.
+
+- journal_entry_id: المعرف الأساسي.
+- transaction_id: العملية المرتبطة بالقيد.
+- description: وصف القيد.
+- entry_date: تاريخ القيد.
+- created_at: تاريخ الإنشاء.
+
+كل عملية مالية مكتملة لها قيد محاسبي واحد كحد أقصى.
+
+### 3.10 JOURNAL_ENTRY_LINES
+
+يمثل تفاصيل القيد المحاسبي.
+
+- journal_entry_line_id: المعرف الأساسي.
+- journal_entry_id: القيد المحاسبي.
+- ledger_account_id: الحساب المحاسبي.
+- bank_account_id: حساب العميل البنكي المرتبط بالسطر، إن وجد.
+- debit: المدين.
+- credit: الدائن.
+
+كل سطر يحتوي على قيمة في المدين أو الدائن، وليس الاثنين معًا.
+
+ويجب أن يكون مجموع المدين مساويًا لمجموع الدائن في القيد الواحد. يتم ضمان ذلك بواسطة منطق الـ Backend.
+
+### 3.11 BENEFICIARIES
+
+يحتوي على المستفيدين المحفوظين لدى العملاء لتسهيل التحويلات المستقبلية.
+
+- beneficiary_id: المعرف الأساسي.
+- customer_id: العميل الذي حفظ المستفيد.
+- beneficiary_account_id: الحساب البنكي للمستفيد.
+- nickname: اسم مختصر يختاره العميل.
+- created_at: تاريخ الإضافة.
+
+لا يمكن للعميل إضافة المستفيد نفسه أكثر من مرة.
+
+### 3.12 FEES
+
+يحدد رسوم العمليات المالية.
+
+- fee_id: المعرف الأساسي.
+- transaction_type_id: نوع العملية.
+- fee_amount: قيمة الرسوم.
+- updated_by_employee_id: الموظف الذي عدّل الرسوم.
+- updated_at: وقت آخر تحديث.
+
+القيم المعتمدة:
+
+| Operation | Fee |
+|---|---:|
+| DEPOSIT | 0 EGP |
+| WITHDRAWAL | 10 EGP |
+| TRANSFER | 10 EGP |
+| REVERSAL | 0 EGP |
+
+### 3.13 TRANSACTION_LIMITS
+
+يحتوي على الحدود المالية للعمليات.
+
+- limit_id: المعرف الأساسي.
+- transaction_type_id: نوع العملية.
+- daily_limit: الحد اليومي.
+- updated_by_employee_id: الموظف الذي عدّل الحد.
+- updated_at: وقت آخر تحديث.
+
+الحد اليومي المعتمد للتحويل: 50,000 EGP.
+
+### 3.14 AUDIT_LOGS
+
+يحتفظ بسجل للأنشطة المهمة داخل النظام.
+
+- audit_log_id: المعرف الأساسي.
+- user_id: المستخدم الذي نفذ النشاط.
+- action: نوع النشاط.
+- entity_type: نوع الكيان المتأثر.
+- entity_id: معرف السجل المتأثر.
+- details: تفاصيل إضافية بصيغة JSONB.
+- created_at: وقت حدوث النشاط.
+
+يُستخدم هذا الجدول لأغراض التتبع والمراجعة.
+
+### 3.15 FAILED_ATTEMPTS
+
+يسجل محاولات تسجيل الدخول أو تنفيذ العمليات المالية التي فشلت.
+
+- failed_attempt_id: المعرف الأساسي.
+- user_id: المستخدم.
+- attempt_type: نوع المحاولة.
+- transaction_type_id: نوع العملية المالية إن وجدت.
+- account_id: الحساب المرتبط بالمحاولة إن وجد.
+- attempted_amount: المبلغ الذي حاول المستخدم تنفيذه.
+- failure_reason: سبب الفشل.
+- ip_address: عنوان IP.
+- created_at: وقت المحاولة.
+
+### 3.16 SESSIONS
+
+يحتوي على جلسات المستخدمين النشطة.
+
+- session_id: معرف الجلسة.
+- user_id: المستخدم صاحب الجلسة.
+- session_token_hash: Hash لرمز الجلسة.
+- expires_at: وقت انتهاء الجلسة.
+- created_at: وقت إنشاء الجلسة.
+- last_activity_at: آخر نشاط.
+
+يسمح النظام بجلسة واحدة نشطة لكل مستخدم؛ تسجيل الدخول الجديد يستبدل الجلسة السابقة.
+
+---
+
+## 4. Main Relationships
+
+| Parent Table | Child Table | Relationship |
+|---|---|---|
+| USERS | EMPLOYEES | One-to-One |
+| USERS | CUSTOMERS | One-to-One |
+| USERS | AUDIT_LOGS | One-to-Many |
+| USERS | FAILED_ATTEMPTS | One-to-Many |
+| USERS | SESSIONS | One-to-One |
+| CUSTOMERS | BANK_ACCOUNTS | One-to-Many |
+| EMPLOYEES | BANK_ACCOUNTS | One-to-Many |
+| ACCOUNT_TYPES | BANK_ACCOUNTS | One-to-Many |
+| TRANSACTION_TYPES | TRANSACTIONS | One-to-Many |
+| BANK_ACCOUNTS | TRANSACTIONS | One-to-Many |
+| USERS | TRANSACTIONS | One-to-Many |
+| EMPLOYEES | TRANSACTIONS | One-to-Many |
+| TRANSACTIONS | JOURNAL_ENTRIES | One-to-Zero-or-One |
+| JOURNAL_ENTRIES | JOURNAL_ENTRY_LINES | One-to-Many |
+| LEDGER_ACCOUNTS | JOURNAL_ENTRY_LINES | One-to-Many |
+| CUSTOMERS | BENEFICIARIES | One-to-Many |
+| BANK_ACCOUNTS | BENEFICIARIES | One-to-Many |
+| TRANSACTION_TYPES | FEES | One-to-One |
+| TRANSACTION_TYPES | TRANSACTION_LIMITS | One-to-Zero-or-One |
+
+ملاحظة: جدول TRANSACTIONS يحتوي أيضًا على علاقة ذاتية Self-Referencing من خلال reference_transaction_id لربط عملية العكس بالعملية الأصلية.
+
+---
+
+## 5. Important Database Constraints
+
+تم استخدام القيود لضمان صحة البيانات على مستوى قاعدة البيانات، ومنها:
+
+- PRIMARY KEY: لضمان تميّز كل سجل.
+- FOREIGN KEY: لضمان صحة العلاقات بين الجداول.
+- UNIQUE: لمنع تكرار القيم التي يجب أن تكون فريدة.
+- NOT NULL: لمنع غياب البيانات الإلزامية.
+- CHECK: للتحقق من صحة القيم، مثل منع الرصيد السالب.
+- ENUM: لتحديد القيم المسموح بها للحالات والأدوار.
+- Partial Unique Index: لتطبيق شروط uniqueness على مجموعة محددة من السجلات.
+
+أمثلة:
+- لا يمكن أن يكون رصيد الحساب سالبًا.
+- لا يمكن أن يكون مبلغ العملية صفرًا أو سالبًا.
+- لا يمكن أن يكون المدين والدائن موجبين في سطر القيد نفسه.
+- لا يمكن تكرار رقم الحساب.
+- لا يمكن أن يمتلك العميل أكثر من حساب واحد غير مغلق.
+- لا يمكن إنشاء أكثر من عملية عكس للعملية الأصلية نفسها.
+
+---
+
+## 6. Business Rules vs Database Rules
+
+ليست كل قواعد المشروع مناسبة للتنفيذ باستخدام Constraints.
+
+### قواعد تتولاها قاعدة البيانات
+
+- صحة أنواع البيانات.
+- سلامة العلاقات.
+- منع القيم السالبة غير المسموح بها.
+- منع التكرار.
+- التأكد من أن كل سطر محاسبي يحتوي على Debit أو Credit فقط.
+- ضمان بعض قواعد uniqueness.
+
+### قواعد يتولاها Backend
+
+- التأكد من أن العميل تمت الموافقة عليه.
+- التأكد من أن الحساب ACTIVE قبل تنفيذ العملية.
+- التأكد من توفر الرصيد الكافي.
+- حساب الرسوم.
+- تطبيق الحد اليومي للتحويل.
+- التأكد من توازن القيود المحاسبية.
+- منع تنفيذ عملية مالية أكثر من مرة.
+- تنفيذ عملية العكس.
+- التأكد من إمكانية إغلاق الحساب.
+
+تم تجنب إضافة Functions وTriggers غير الضرورية، والاعتماد على Backend مع Database Transactions وRow Locks عند الحاجة.
+
+---
+
+## 7. Accounting Overview
+
+يعتمد النظام على Double-Entry Bookkeeping.
+
+أي عملية مالية يجب أن يكون لها طرف مدين وطرف دائن، ويجب أن يتساوى مجموعهما.
+
+### مثال: إيداع 1,000 EGP
+
+| Account | Debit | Credit |
+|---|---:|---:|
+| Bank Cash | 1,000 | 0 |
+| Customer Deposits | 0 | 1,000 |
+
+### مثال: سحب 100 EGP مع رسوم 10 EGP
+
+| Account | Debit | Credit |
+|---|---:|---:|
+| Customer Deposits | 110 | 0 |
+| Bank Cash | 0 | 100 |
+| Withdrawal Fee Revenue | 0 | 10 |
+
+### مثال: تحويل 500 EGP مع رسوم 10 EGP
+
+| Account | Debit | Credit |
+|---|---:|---:|
+| Customer Deposits - Sender | 510 | 0 |
+| Customer Deposits - Receiver | 0 | 500 |
+| Transfer Fee Revenue | 0 | 10 |
+
+مجموع المدين = مجموع الدائن في كل مثال.
+
+---
+
+## 8. Important Design Decisions
+
+1. استخدام PostgreSQL كنظام إدارة قواعد البيانات.
+2. استخدام BIGINT Identity للمفاتيح الأساسية.
+3. استخدام TIMESTAMPTZ للتواريخ والأوقات.
+4. استخدام NUMERIC(15,2) للمبالغ المالية بدلًا من FLOAT.
+5. استخدام ENUM للحالات والأدوار الثابتة.
+6. عدم حذف السجلات المالية فعليًا.
+7. استخدام Ledger منفصل عن أرصدة الحسابات البنكية.
+8. استخدام Journal Entries وJournal Entry Lines لتسجيل القيود المحاسبية.
+9. استخدام Idempotency Key لتقليل احتمالية تكرار العمليات.
+10. الاعتماد على Backend لتنفيذ قواعد العمل المعقدة.
+
+---
+
+## 9. Database Testing
+
+تم تنفيذ اختبارات قاعدة البيانات باستخدام SQL للتحقق من:
+
+- وجود الجداول والبيانات الأساسية.
+- صحة القيود الأساسية.
+- رفض الرصيد السالب.
+- رفض أرقام الحسابات المكررة.
+- رفض العمليات ذات المبالغ غير الصحيحة.
+- صحة العلاقات بين الجداول.
+- منع تكرار المستفيدين والقيود المحاسبية.
+- صحة بعض قيود الجلسات ومحاولات الفشل.
+
+**نتيجة التنفيذ:** ALL DATABASE TESTS PASSED.
+
+---
+
+## 10. Conclusion
+
+تم تصميم قاعدة البيانات لتوفير أساس منظم لنظام بنكي مصغر، مع الفصل بين بيانات المستخدمين والحسابات والعمليات المالية والقيود المحاسبية.
+
+كما تم توزيع المسؤوليات بين PostgreSQL وBackend، بحيث تتولى قاعدة البيانات ضمان سلامة البيانات، بينما يتولى Backend تنفيذ قواعد العمل والعمليات المالية بشكل آمن ومتناسق.
