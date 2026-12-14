@@ -1,16 +1,18 @@
 # AGENTS.md
 
 ## Project
-Mini Banking System backend: TypeScript + Express API over PostgreSQL. The database implements a 16-table banking schema with double-entry accounting. The API is currently a minimal scaffold.
+Mini Banking System: a university database-focused project with a demonstration backend and planned frontend. The backend is a TypeScript + Express 5 API over PostgreSQL. The PostgreSQL schema implements a 16-table banking design with double-entry accounting.
 
 ## Current state
-- `src/` contains only `app.ts`, `server.ts`, `config/env.ts`, `config/database.ts`.
-- The old routes/controllers/services/repositories/middlewares/validators/types/utils code was intentionally removed. Do not assume feature layers or endpoints exist.
-- `GET /api/health` is the only endpoint.
-- There are no migrations, DDL, or seed files in the repo. The live PostgreSQL schema is the source of truth.
+- The backend is a layered scaffold plus foundation utilities/middleware; most feature endpoints are not implemented.
+- Implemented now: `GET /api/health` (`src/app.ts`), startup/shutdown and DB bootstrap (`src/server.ts`), env validation (`src/config/env.ts`), `pg` Pool connection helpers (`src/config/database.ts`), and a base API router mounted at `/api` (`src/routes/index.ts`).
+- Foundation code present: error classes, global error handler, not-found middleware, Zod validation middleware, auth/authorization middleware, JWT/password utilities, and shared status/constants/types/interfaces.
+- Feature modules are placeholders (empty files) under `src/controllers`, `src/services`, `src/repositories`, `src/routes` (except `index.ts`), and `src/validators`.
+- No migrations, DDL, or seed files are in the repo. The live PostgreSQL schema is the source of truth.
+- `npm test` is a stub (`echo "No tests configured" && exit 1`); no automated test suite exists.
 
 ## Source of truth and guardrails
-- Database is the source of truth. `docs/DATABASE_SCHEMA.md` mirrors the live DB. If docs disagree, trust the live DB and report the discrepancy.
+- Database is the source of truth. `docs/DATABASE_SCHEMA.md` mirrors the live DB (verified 2026-12-13, PostgreSQL 18.4, `mini_bank_system`, `public`). If docs disagree, trust the live DB and report the discrepancy.
 - Never invent tables, columns, types, constraints, indexes, enums, triggers, or business rules.
 - Do not change the database schema, run DDL, run migrations, or run seed scripts without explicit approval.
 - Business/design context: `docs/PROJECT_CONTEXT.md` and `docs/Database Documentation.txt`.
@@ -19,31 +21,37 @@ Mini Banking System backend: TypeScript + Express API over PostgreSQL. The datab
 
 ## Commands
 - Dev server: `npm run dev` (`tsx watch src/server.ts`)
-- Typecheck without emitting: `.\node_modules\.bin\tsc.cmd --noEmit` on PowerShell, or `npx tsc --noEmit`
+- Typecheck: `npx tsc --noEmit` (PowerShell-safe local equivalent: `.\node_modules\.bin\tsc.cmd --noEmit`)
 - Build: `npm run build` (emits to `dist/`)
 - Start built app: `npm start` (expects `dist/server.js`)
 - Tests: `npm test` is a stub that exits 1. There is no test framework or suite. Do not claim tests pass.
 
 ## Runtime and environment gotchas
 - `src/server.ts` connects to PostgreSQL before listening; startup exits if the DB is unreachable.
-- `src/config/env.ts` requires `DB_USER`, `DB_PASSWORD`, `DB_NAME`, and `JWT_SECRET` even when `DATABASE_URL` is set. `.env` is loaded via dotenv.
+- `src/config/env.ts` validates required env values. `JWT_SECRET` is always required. `DB_USER`, `DB_PASSWORD`, and `DB_NAME` are required when `DATABASE_URL` is not set. `.env` is loaded via dotenv.
 - `.env` is gitignored. Never print or commit secrets.
-- `.env.example` uses `DB_NAME=mini_bank`; the verified live database is `mini_bank_system`. Confirm the target before running.
-- PowerShell may block `npm.ps1`; use `cmd /c npm ...` or the local binaries in `node_modules/.bin`.
+- `.env.example` uses `DB_NAME=mini_bank`; the verified live database name is `mini_bank_system`. Confirm the target before running.
+- PowerShell may block `npm.ps1`; use `cmd /c npm ...` or local binaries in `node_modules/.bin`.
 - `tsconfig.json` uses `NodeNext`; `package.json` is `"type": "commonjs"`. Build output goes to `dist/`.
 
 ## Architecture
-- `src/app.ts`: Express app + middleware (`helmet`, `cors`, JSON parsing) and `/api/health`.
-- `src/server.ts`: connects to the DB, starts the HTTP server, handles shutdown.
-- `src/config/env.ts`: environment loading and required-variable checks.
+- Approved architecture: **Layered Architecture** (not Clean Architecture). Keep it simple; no unnecessary abstractions or overengineering.
+- Layers/folders: `src/config`, `src/routes`, `src/controllers`, `src/services`, `src/repositories`, `src/middlewares`, `src/validators`, `src/utils`, `src/errors`, `src/types`, `src/constants`, plus `src/app.ts` and `src/server.ts`.
+- Existing supporting folders also present: `src/dtos` (JWT/Express typing DTOs) and `src/interfaces` (validation error shape). Do not add new layers/patterns without approval.
+- `src/app.ts`: Express app, security/parsing middleware, `/api/health`, mounted API router, not-found middleware, global error handler.
+- `src/server.ts`: connects DB, starts HTTP server, handles listen errors and graceful shutdown.
+- `src/config/env.ts`: environment loading/validation.
 - `src/config/database.ts`: single `pg` Pool plus connect/disconnect helpers.
-- `bcrypt`, `jsonwebtoken`, and `zod` are installed but unused in current source. Do not assume auth or validation modules exist.
+- `src/middlewares/global-error-handler.ts` is the active error handler; `src/middlewares/error.middleware.ts` is currently an empty placeholder.
 
 ## Coding conventions
 - TypeScript `strict` is enabled. Keep code type-safe and run the typecheck.
-- Use ES module `import` syntax; `tsconfig.json` uses `NodeNext` and the package is CommonJS.
+- Use ES module `import` syntax in source; `tsconfig.json` uses `NodeNext` and the package is CommonJS.
 - No linter or formatter is configured. Match the existing source style.
-- Do not recreate the removed routes/controllers/services/repositories structure without approval; propose the structure first.
+- Use `pg` with raw SQL only. No Prisma/Drizzle.
+- Use Zod for request validation.
+- Use JWT and bcrypt for authentication utilities where approved.
+- PostgreSQL BIGINT identifiers (including user IDs) must be represented as strings in backend code and JWT payloads to avoid JavaScript integer precision loss. (Confirmed decision; verify current code before extending it.)
 
 ## Database facts that affect code
 - `users` is the base identity. `customers` and `employees` are 1:1 subtype tables keyed by `user_id`.
@@ -55,6 +63,8 @@ Mini Banking System backend: TypeScript + Express API over PostgreSQL. The datab
 - `validate_transaction_consistency()` exists in the DB but is not attached to any trigger. Do not assume transaction-shape rules are enforced by the DB.
 
 ## Before finishing
-- Run the TypeScript check above.
+- Run the TypeScript check.
+- Run build/tests only when relevant; report actual results. Do not claim tests pass when `npm test` is the stub.
 - Report changed files, verification performed (or why not), and remaining issues/unknowns.
+- Do not run unrelated or potentially destructive git commands.
 - Do not modify the database or run migrations as part of ordinary code changes without explicit approval.

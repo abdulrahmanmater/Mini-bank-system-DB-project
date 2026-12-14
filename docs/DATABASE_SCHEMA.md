@@ -20,6 +20,7 @@
 - `—` means no default.
 - Every primary key and `UNIQUE` constraint is backed by a unique btree index. Those indexes are not repeated in the non-unique index list.
 - Auto-generated `NOT NULL` constraint names are omitted; nullability is shown in the column tables.
+- Backend/JWT representation decision (not a DB schema change): PostgreSQL BIGINT identifiers (including user IDs) must be represented as strings in backend code and JWT payloads to avoid JavaScript integer precision loss.
 
 ## ENUM Types
 

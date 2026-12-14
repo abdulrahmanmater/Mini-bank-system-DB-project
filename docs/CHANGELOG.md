@@ -35,6 +35,14 @@ Approved:
 
 Other authentication implementation details remain pending approval.
 
+## 2026-12-14 — Documentation Synchronization
+
+- Synchronized project documentation with the actual repository state (Express 5.3.0, Layered Architecture, current `src/` structure, and implemented foundation middleware/utilities).
+- Corrected outdated claims that described the old minimal scaffold and Clean Architecture direction.
+- Recorded confirmed decisions: no Prisma/Drizzle, no refresh tokens, schema frozen/source of truth, BIGINT IDs represented as strings in backend/JWT.
+- Recorded current gaps/mismatches factually (no feature endpoints beyond health, `npm test` stub/no automated tests, BIGINT-string decision not yet reflected in current JWT typing code, inactive `validate_transaction_consistency()` trigger).
+- No source code, package files, dependencies, or database schema/data were modified during this documentation sync.
+
 ## Changelog Rules
 
 - Use the date of the actual change.

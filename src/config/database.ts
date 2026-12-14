@@ -14,6 +14,10 @@ const pool = new Pool(
       },
 );
 
+pool.on("error", (error) => {
+  console.error("Unexpected database pool error:", error.message);
+});
+
 export const connectDatabase = async (): Promise<void> => {
   await pool.query("SELECT 1");
 };

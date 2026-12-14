@@ -6,9 +6,9 @@ declare global {
       user?: TokenPayload;
 
       validated?: {
-        body: unknown;
-        params: unknown;
-        query: unknown;
+        body?: unknown;
+        params?: unknown;
+        query?: unknown;
       };
     }
   }

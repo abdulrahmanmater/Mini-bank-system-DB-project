@@ -2,188 +2,127 @@
 
 ## 1. Architecture Goals
 
-The architecture should provide:
-
 - Clear separation of responsibilities.
-- Maintainable and understandable code.
-- Testable business logic.
-- Controlled database access.
-- Minimal unnecessary complexity.
-
-This is a university database-focused project. The architecture must support the project requirements without turning it into an enterprise-scale banking platform.
+- Simple, maintainable code suitable for a university database project.
+- Testable business logic where practical.
+- Controlled database access through raw SQL repositories.
+- No unnecessary abstractions or overengineering.
 
 ## 2. Architectural Style
 
-The project uses:
+**Approved:** Layered Architecture (Modular Monolith).
 
-- Modular Monolith.
-- Practical Clean Architecture.
-- Feature-oriented organization where appropriate.
+The application is one backend deployment unit. It is not Clean Architecture, not DDD-heavy, and not microservices.
 
-The application runs as one backend application and one deployment unit.
-
-There is no need for microservices.
-
-## 3. Main Layers
-
-### Domain
-
-Contains the core business concepts and rules.
-
-Examples:
-
-- User
-- Customer
-- Employee
-- BankAccount
-- Transaction
-
-The Domain layer must not depend on Express or PostgreSQL.
-
-Do not create an Entity or Value Object for every database column automatically. Introduce domain models when they provide meaningful business behavior or protection.
-
-### Application
-
-Coordinates application use cases.
-
-Examples:
-
-- RegisterCustomer
-- Login
-- ApproveCustomer
-- OpenBankAccount
-- Deposit
-- Withdraw
-- Transfer
-
-Application logic coordinates domain rules and required operations.
-
-It should not depend directly on Express request or response objects.
-
-### Infrastructure
-
-Implements external technical details.
-
-Examples:
-
-- PostgreSQL queries.
-- Repository implementations.
-- Password hashing.
-- JWT generation and verification.
-
-Use the existing `pg` package and raw SQL.
-
-Do not introduce an ORM.
-
-### Presentation
-
-Handles HTTP communication.
-
-Examples:
-
-- Routes.
-- Controllers.
-- Request validation.
-- Authentication middleware.
-- Error responses.
-
-Controllers should remain thin. They should not contain financial business logic or complex SQL.
-
-## 4. Dependency Direction
-
-Dependencies should point inward:
-
-Presentation → Application → Domain
-
-Infrastructure implements interfaces or contracts required by inner layers.
-
-The Domain layer must not import:
-
-- Express.
-- PostgreSQL drivers.
-- HTTP status codes.
-- Infrastructure implementations.
-
-Use interfaces when they solve a real dependency problem. Do not create interfaces for every class automatically.
-
-## 5. Database Access
-
-PostgreSQL is the source of truth for persistent data.
-
-Use:
-
-- `pg` Pool for database connections.
-- Parameterized SQL.
-- Explicit database transactions.
-- Row locks when required by concurrent financial operations.
-
-Keep SQL and persistence-specific details in Infrastructure.
-
-Do not use JavaScript floating-point arithmetic for money.
-
-## 6. Transaction Boundaries
-
-A use case that performs multiple database changes that must remain consistent should execute them inside one database transaction.
-
-Examples:
-
-- Creating a user and its customer or employee subtype.
-- Completing a financial transaction and recording its journal entries.
-- Updating balances and writing the corresponding financial records.
-
-A database transaction should have one clear owner. Avoid nested transaction management without a real requirement.
-
-## 7. Error Handling
-
-Use centralized error handling.
-
-Keep these concepts separate:
-
-- Domain errors: business rule violations.
-- Application errors: failures relevant to application workflows.
-- HTTP responses: presentation-layer representation of errors.
-
-Do not make Domain depend on HTTP status codes.
-
-Avoid creating many error classes unless they represent meaningfully different cases.
-
-## 8. Project Structure
-
-The exact folder structure must be approved before implementation.
-
-A proposed structure is:
+## 3. Approved Layers / Folders
 
 ```text
 src/
-├── config/
-├── modules/
-│   ├── users/
-│   ├── customers/
-│   ├── employees/
-│   ├── accounts/
-│   └── transactions/
-├── shared/
-├── app.ts
-└── server.ts
+  config/         # env loading/validation, DB pool/connection helpers
+  routes/         # endpoint definitions and route grouping
+  controllers/    # HTTP request/response handling (thin)
+  services/       # business logic and orchestration
+  repositories/   # database access and raw SQL
+  middlewares/    # auth, authorization, validation, not-found, error handling
+  validators/     # Zod schemas
+  utils/          # reusable utilities (JWT, password hashing, etc.)
+  errors/         # application error classes
+  types/          # shared TypeScript types
+  constants/      # shared constants/enums
+  dtos/           # current DTO/type declaration location used by code (e.g. JWT/Express)
+  interfaces/     # current shared interface location used by code
+  app.ts          # Express app setup
+  server.ts       # process bootstrap/shutdown
 ```
 
-Each module should contain only the components it actually needs.
+Notes:
+- `dtos/` and `interfaces/` exist in the current codebase. Keep usage consistent and avoid creating parallel duplicate type locations.
+- `types/` exists but is currently empty.
 
-Do not create empty folders or placeholder files for every possible future feature.
+## 4. Dependency Direction
 
-## 9. What We Will Avoid
+Allowed direction (simple layered flow):
 
-- Microservices.
-- CQRS without a real need.
-- Event sourcing.
-- Generic repository frameworks.
-- Unnecessary factories and dependency injection containers.
-- Excessive interfaces and wrappers.
-- Multiple abstractions for simple operations.
-- Duplicating database validation in several layers without a reason.
+`routes -> controllers -> services -> repositories -> database`
 
-## 10. Architecture Principle
+Cross-cutting components:
+- `validators` used by routes/middlewares/controllers as needed.
+- `middlewares` used by app/routes.
+- `errors`, `constants`, `utils`, `types/dtos/interfaces` may be used by upper layers where appropriate.
 
-The goal is not to demonstrate how many design patterns can be used.
+Rules:
+- Do not put SQL in controllers.
+- Do not put HTTP response logic in repositories.
+- Keep business rules in services (and enforce DB invariants in SQL/transactions where required).
+- Do not add repository/service interfaces or DI containers unless explicitly approved.
 
-The goal is to demonstrate that the system is correctly structured, understandable, maintainable, and consistent with its database design.
+## 5. Current Implementation Status
+
+Implemented foundation:
+- `src/app.ts`: helmet, CORS, JSON/urlencoded parsing, `GET /api/health`, mounts `/api` router, not-found middleware, global error handler.
+- `src/server.ts`: DB connect before listen, listen error handling, graceful shutdown (SIGINT/SIGTERM), DB disconnect/cleanup.
+- `src/config/env.ts`: dotenv loading + env validation.
+- `src/config/database.ts`: `pg` Pool and connect/disconnect helpers.
+- `src/routes/index.ts`: empty base router (`Router()`), mounted by app.
+- `src/middlewares/`: auth, authorize, canManageUser, validate (Zod), not-found, global-error-handler implemented; `error.middleware.ts` is empty placeholder.
+- `src/errors/`: AppError + HTTP error subclasses implemented; `error-codes.ts` is empty.
+- `src/utils/`: JWT and password helpers implemented.
+- `src/constants/status.ts`: role/status code enums.
+
+Not implemented (placeholders/empty):
+- Feature controllers, services, repositories, validators, and feature route files.
+- Authentication endpoints.
+- Any business feature endpoint beyond health.
+
+## 6. Request Lifecycle (Current)
+
+1. Request enters Express app (`app.ts`).
+2. Global middleware runs (helmet, cors, body parsers).
+3. Route handler/mounted router handles request (currently only `/api/health` and empty `/api` router).
+4. If no route matches, `notFound` creates `NotFoundError`.
+5. `globalErrorHandler` formats errors and handles known body-parser/DB/app errors.
+
+For future features:
+1. Route defines endpoint + validation/auth middleware.
+2. Controller parses request and calls service.
+3. Service applies business rules and uses repositories.
+4. Repository executes parameterized SQL / transactions via `pg`.
+5. Controller returns response; errors flow to global handler.
+
+## 7. Error Handling
+
+- Application errors extend `AppError` (`statusCode`, `status`, `isOperational`).
+- Validation middleware converts Zod issues to `BadRequestError` with field errors.
+- Global error handler:
+  - respects `res.headersSent`
+  - maps malformed JSON to 400 and oversized payloads to 413
+  - maps known PostgreSQL unique email violation (`users_email_key`) to conflict
+  - returns safe JSON error responses (no stack traces/DB internals to clients)
+- Response contract is not fully finalized; keep responses consistent within current implementation.
+
+## 8. Database Access Rules
+
+- Use `pg` and raw SQL only.
+- Use parameterized queries.
+- Keep SQL in repositories.
+- Use transactions for multi-step atomic operations.
+- Use safe locking (`FOR UPDATE`) where concurrency/race conditions matter.
+- Do not use floating-point JS arithmetic for money.
+
+## 9. Security / Auth Notes (Foundation)
+
+- JWT and bcrypt utilities exist.
+- Auth middleware expects `Authorization: Bearer <token>` and attaches `req.user`.
+- Authorization middleware checks role.
+- No auth endpoints/session lifecycle implementation exists yet.
+- Access token is short-lived by design decision (no refresh token).
+- Confirmed decision: PostgreSQL BIGINT IDs (including user IDs) are represented as strings in backend/JWT. Current code still uses numeric JWT payload `id`; align before implementing auth features.
+
+## 10. Explicit Non-Goals
+
+- No Clean Architecture/DDD folder ceremony.
+- No ORM.
+- No microservices.
+- No CQRS/event sourcing.
+- No generic repository framework.
+- No schema changes or migrations without explicit approval.

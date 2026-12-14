@@ -3,6 +3,6 @@
 import { UserRole } from "../constants/status.js";
 
 export interface TokenPayload {
-  id: number;
+  id: string;
   role: UserRole;
 }

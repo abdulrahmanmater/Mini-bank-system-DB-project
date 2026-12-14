@@ -1,0 +1,34 @@
+import { z } from "zod";
+
+const isValidCalendarDate = (value: string): boolean => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return false;
+  }
+
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+
+  return (
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day
+  );
+};
+
+export const registerCustomerSchema = z.object({
+  body: z.object({
+    full_name: z.string().trim().min(1).max(100),
+    email: z.string().trim().toLowerCase().email().max(255),
+    password: z.string().min(8),
+    phone: z.string().trim().min(1).max(20),
+    national_id: z.string().trim().min(1).max(20),
+    date_of_birth: z
+      .string()
+      .refine(isValidCalendarDate, "date_of_birth must be a valid YYYY-MM-DD date"),
+    address: z.string().trim().min(1),
+  }),
+  params: z.object({}).optional(),
+  query: z.object({}).optional(),
+});
+
+export type RegisterCustomerInput = z.infer<typeof registerCustomerSchema>["body"];

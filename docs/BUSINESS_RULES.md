@@ -8,6 +8,8 @@ The database schema and its constraints are documented separately in `DATABASE_S
 
 Do not assume that a business rule is enforced by PostgreSQL unless an actual constraint, index, or trigger verifies it.
 
+Implementation note (approved decision): PostgreSQL BIGINT identifiers (including user IDs) must be represented as strings in backend code and JWT payloads to avoid JavaScript integer precision loss.
+
 ## 2. Users and Roles
 
 The system supports:

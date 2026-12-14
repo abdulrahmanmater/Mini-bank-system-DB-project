@@ -4,112 +4,122 @@
 
 A mini banking backend for internal banking operations, designed around PostgreSQL and double-entry bookkeeping. The documented scope includes customer bank accounts, internal transfers, employee-processed deposits and withdrawals, customer registration review, fees, daily transaction limits, audit logs, failed-attempt logs, and user sessions.
 
-## Current status
+## Current Status
 
-- The PostgreSQL schema exists and is the source of truth. It is documented in `docs/DATABASE_SCHEMA.md`.
-- The application source is a minimal scaffold: Express app, environment config, `pg` Pool, and `GET /api/health`.
-- The previous API implementation was removed. Features below are documented or represented in the database; they are not implemented in the current source unless explicitly marked.
+- The PostgreSQL schema exists and is the source of truth. It is documented in `docs/DATABASE_SCHEMA.md` (verified 2026-12-13 against PostgreSQL 18.4, database `mini_bank_system`).
+- The backend is a layered Express/TypeScript foundation with one implemented endpoint: `GET /api/health`.
+- Foundation pieces implemented in code: env config, `pg` pool connection lifecycle, app/server bootstrap, base `/api` router, global error handling, not-found handling, Zod validation middleware, auth/authorization middleware, JWT utilities, password hashing utilities, and shared error/status/type definitions.
+- Feature modules (auth/users/accounts/transactions/etc.) are not implemented; corresponding route/controller/service/repository/validator files are mostly empty placeholders.
+- `npm test` is a stub and there is no automated test suite.
 
-## Main features (documented/intended)
+## Main Features (documented/intended)
 
-| Area                    | Documented behavior                                                      | Current API status                           |
-| ----------------------- | ------------------------------------------------------------------------ | -------------------------------------------- |
-| Bank accounts           | Savings and Current accounts in EGP; one non-closed account per customer | Not implemented                              |
-| Internal transfers      | Customer transfers between bank accounts                                 | Not implemented                              |
-| Deposits / withdrawals  | Employee/admin processed                                                 | Not implemented                              |
-| Customer registration   | Employee review with PENDING / APPROVED / REJECTED                       | Not implemented                              |
-| Fees                    | Deposit 0, withdrawal 10, transfer 10, reversal 0 EGP                    | Not implemented; reference data exists in DB |
-| Transaction limits      | Daily transfer limit 50,000 EGP                                          | Not implemented; reference data exists in DB |
-| Accounting              | Double-entry journal entries and lines                                   | Not implemented in API; DB structure exists  |
-| Audit / failed attempts | Logging of important actions and failures                                | Not implemented in API; DB structure exists  |
-| Sessions                | One active session per user                                              | Not implemented in API; DB structure exists  |
-| Beneficiaries           | Saved beneficiaries for future transfers                                 | Not implemented in API; DB structure exists  |
-| Reversals / idempotency | Reversal of completed transactions; idempotency key                      | Not implemented in API; DB structure exists  |
-| Health check            | `GET /api/health`                                                        | Implemented                                  |
+| Area | Documented behavior | Current API status |
+| --- | --- | --- |
+| Customer registration | Customer signs up, then waits for approval (`PENDING`/`APPROVED`/`REJECTED`) | Not implemented |
+| Employee approval | Employee reviews a customer application | Not implemented |
+| Authentication | User login and protected access (short-lived access token only; no refresh token) | Foundation utilities/middleware only; no auth endpoints |
+| Account management | One non-closed bank account per customer; account types SAVINGS/CURRENT | Not implemented |
+| Deposits | Employee deposits cash into a customer account; deposit fee is 0 EGP | Not implemented |
+| Withdrawals | Employee withdraws for a customer; withdrawal fee is 10 EGP | Not implemented |
+| Internal transfers | Customer transfers to another internal account; transfer fee is 10 EGP; daily limit 50,000 EGP | Not implemented |
+| Reversals | Authorized employee reverses a completed transaction; reversal fee is 0 EGP | Not implemented |
+| Double-entry ledger | Each completed financial operation should have a balanced journal entry and journal lines | Not implemented |
+| Fees and limits | Fees and daily limits stored in database tables/reference data | Not implemented |
+| Audit and failures | Audit log and failed-attempt log tables exist | Not implemented |
+| Sessions | Session table exists; one active session row per user (`sessions.user_id` is unique) | Not implemented |
+| Health check | API liveness endpoint | Implemented (`GET /api/health`) |
 
-## User roles and permissions
+## Actors
 
-| Role     | Confirmed behavior                                                                                                                        | Unknowns                                                   |
-| -------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| CUSTOMER | Has exactly one `customers` row and no `employees` row. Can perform internal transfers. Must be APPROVED for banking operations per docs. | Full permission matrix beyond transfers is not documented. |
-| EMPLOYEE | Has exactly one `employees` row and no `customers` row. Can process deposits/withdrawals and review customer registrations per docs.      | Full permission matrix is not documented.                  |
-| ADMIN    | Treated as an employee: has exactly one `employees` row and no `customers` row.                                                           | Admin-specific permissions are not documented.             |
+- **Customer**: registers, waits for approval, and can perform customer banking actions once approved (not yet implemented in API).
+- **Employee**: reviews customers and performs operational actions such as deposits/withdrawals/reversals (not yet implemented in API).
+- **Admin**: employee with elevated administrative access (exact permission matrix not finalized).
 
-Additional rules:
+## Database Status
 
-- Users have status `ACTIVE` or `SUSPENDED`; behavior for `SUSPENDED` users is not documented.
-- One active session per user; a new login replaces the previous session per docs. The DB enforces uniqueness on `sessions.user_id`.
+Verified from live PostgreSQL database `mini_bank_system` on 2026-12-13 (read-only inspection):
 
-## Approved business rules (from docs and verified reference data)
+- 16 base tables, 8 ENUM types, foreign keys, checks, unique constraints/indexes, and triggers present.
+- Reference data present: 2 account types, 4 transaction types, 5 ledger accounts, 4 fee rows, 1 transfer limit row.
+- `users`, `customers`, `employees`, `sessions`, `bank_accounts`, `transactions`, and `journal_entries` currently contain 0 rows.
+- Full schema details: `docs/DATABASE_SCHEMA.md`.
 
-- Currency is EGP only.
-- There is one default branch.
-- Account types are `SAVINGS` and `CURRENT`.
-- Customers may perform internal transfers only; external transfers are not documented.
-- Employees/admins perform deposits and withdrawals.
-- Employees review customer registration. Approval statuses are `PENDING`, `APPROVED`, `REJECTED`.
-- A customer must be approved before banking operations.
-- An account must be `ACTIVE` before a financial operation.
-- Sufficient balance is required for debits.
-- Fees: deposit 0 EGP, withdrawal 10 EGP, transfer 10 EGP, reversal 0 EGP.
-- Daily transfer limit: 50,000 EGP.
-- Accounting uses double-entry bookkeeping; total debits must equal total credits per journal entry. This balance is a backend responsibility; the DB does not enforce it.
-- Financial records are not hard-deleted by design. This is a documented rule, not a delete-blocking trigger.
-- Idempotency keys are supported on transactions; a partial unique index prevents duplicate keys per initiating user.
-- One non-closed account per customer; one session per user; at most one journal entry per transaction; at most one reversal per original transaction.
-- Account numbers are unique; balances are non-negative; transaction amounts are positive; each journal line has exactly one positive side.
+## Known Constraints / Risks
 
-## Scope and out-of-scope
+- No repository migration/DDL/seed source of truth; live DB is the only schema source.
+- `validate_transaction_consistency()` exists but is not attached as a trigger; transaction-shape rules are not DB-enforced.
+- Journal balance (total debit = total credit) is not DB-enforced; backend must enforce it.
+- `updated_at` / session/fee/limit timestamp columns have defaults but no automatic update triggers.
+- `.env.example` uses `DB_NAME=mini_bank` while the verified live DB name is `mini_bank_system`.
+- BIGINT identifiers are used in PostgreSQL; the confirmed backend/JWT decision is to represent them as strings, but current code still types JWT `id` as `number` (needs alignment before feature implementation).
+- No automated tests; `npm test` is a stub that exits 1.
 
-In scope:
+## Technology Stack
 
-- EGP-only, single-branch mini banking.
-- Customer accounts, internal transfers, employee deposits/withdrawals.
-- Customer approval workflow.
-- Fees, daily transfer limit, double-entry ledger.
-- Audit logs, failed attempts, sessions, beneficiaries, reversals, idempotency.
+- **Runtime**: Node.js
+- **Language**: TypeScript (`strict`, `NodeNext`, CommonJS package)
+- **Web framework**: Express 5.3.0
+- **Database**: PostgreSQL 18.4 (verified live DB)
+- **DB driver**: `pg` (raw SQL, `Pool`)
+- **Validation**: Zod
+- **Auth utilities**: `jsonwebtoken` (JWT), `bcrypt`
+- **Security middleware**: `helmet`, `cors`
+- **Dev/build tooling**: `tsx`, `typescript`
+- **Not used / not approved**: Prisma, Drizzle, refresh tokens
 
-Explicit constraints:
+## Project Layout
 
-- EGP only; no multi-currency.
-- Single default branch; no multi-branch behavior documented.
-- Internal transfers only; external transfers are not documented.
+```text
+src/
+  app.ts
+  server.ts
+  config/
+  constants/
+  controllers/
+  dtos/
+  errors/
+  interfaces/
+  middlewares/
+  repositories/
+  routes/
+  services/
+  types/
+  utils/
+  validators/
+docs/
+```
 
-Not documented / do not assume in scope:
+Notes:
+- `src/dtos/` and `src/interfaces/` currently exist alongside the approved layered folders.
+- `src/types/` exists but is currently empty.
+- `src/middlewares/global-error-handler.ts` is the active error handler; `src/middlewares/error.middleware.ts` is an empty placeholder.
 
-- Cards, loans, interest, third-party payments, multi-currency, multi-branch.
-- Whether transfers require a saved beneficiary.
-- Admin permission details and suspended-user behavior.
+## How to Run (development)
 
-## Technology stack
+```bash
+npm install
+npm run dev
+```
 
-- Runtime: Node.js. Local environment verified with Node.js v26.13.1; `package.json` has no `engines` pin.
-- Language: TypeScript 5.x, strict mode, `NodeNext` module resolution.
-- Web framework: Express 4.
-- Database: PostgreSQL 18.4, database `mini_bank_system`; access through `pg` Pool.
-- Configuration: `dotenv`; `.env` is gitignored.
-- Middleware: `helmet`, `cors`.
-- Installed but unused by current source: `bcrypt`, `jsonwebtoken`, `zod`, `nodemon`.
-- Tooling: `tsx` for development; `tsc` for build; `node dist/server.js` for production start.
+- Requires a reachable PostgreSQL instance and valid `.env` values (`.env.example` is a template only).
+- The server connects to the database before listening.
+- Default URL: `http://localhost:3000` (or configured `PORT`).
+- Health check: `GET /api/health`.
 
-## Architectural decisions
+## Documentation Index
 
-- PostgreSQL is the source of truth; the repo contains no migrations or DDL.
-- Primary keys use `BIGINT GENERATED ALWAYS AS IDENTITY`; `sessions.session_id` uses UUID.
-- Timestamps use `TIMESTAMPTZ`; money uses `NUMERIC(15,2)`; fixed states use PostgreSQL ENUMs.
-- `users` is the base identity; `customers` and `employees` are 1:1 subtype tables.
-- Ledger accounts are separate from bank account balances.
-- Journal entries and journal entry lines implement double-entry accounting.
-- Structural/data integrity is enforced by the database; complex business rules are a backend responsibility.
-- The live database includes deferred subtype-consistency triggers. The original documentation says unnecessary functions/triggers were avoided; the live DB is authoritative.
-- `validate_transaction_consistency()` exists in the database but is not attached to any trigger, so its transaction-shape rules are not currently enforced by the DB.
-
-## Unknowns requiring verification
-
-- Admin permission matrix.
-- Behavior of users with status `SUSPENDED`.
-- Whether beneficiaries are mandatory for transfers.
-- API contract, response/error shapes, and versioning.
-- Migration strategy and how the schema will be reproduced outside the current live database.
-- Whether authentication will use JWT, DB sessions, or both. Both `JWT_SECRET` in env and the `sessions` table exist.
-- Whether `validate_transaction_consistency()` should be attached as a trigger or enforced in the backend.
+| Document | Content |
+| --- | --- |
+| `AGENTS.md` | Agent guardrails and working rules |
+| `docs/MASTER_CONTEXT.md` | Quick project summary and reading order |
+| `docs/PROJECT_CONTEXT.md` | This file |
+| `docs/DATABASE_SCHEMA.md` | Verified live PostgreSQL schema |
+| `docs/BUSINESS_RULES.md` | Business rules to enforce in backend |
+| `docs/ARCHITECTURE.md` | Approved layered architecture |
+| `docs/CODING_STANDARDS.md` | Coding conventions |
+| `docs/DECISIONS.md` | Approved and pending decisions |
+| `docs/DEVELOPMENT_PLAN.md` | Plan and pending work |
+| `docs/DEVELOPMENT_STATUS.md` | Current implementation status |
+| `docs/CHANGELOG.md` | Recorded changes |
+| `docs/Database Documentation.txt` | Original design-oriented DB document |

@@ -2,145 +2,94 @@
 
 ## Purpose
 
-Record important project decisions, their current status, and the reasoning behind them.
-
-A proposal is not an approved decision until explicitly accepted.
-
----
+Record important project decisions, their current status, and evidence. A proposal is not approved until explicitly accepted.
 
 ## 1. Approved Decisions
 
 ### D-001: Database Technology
-
-**Decision:** PostgreSQL.
-
-**Reason:** The project focuses on relational database design, integrity, transactions, and accounting.
-
-**Status:** Approved and implemented.
+- **Decision:** PostgreSQL (verified live: PostgreSQL 18.4).
+- **Reason:** Relational integrity, SQL, transactions, accounting.
+- **Status:** Approved and implemented (live DB exists).
 
 ### D-002: Database Access
-
-**Decision:** Use the `pg` package and raw SQL.
-
-**Reason:** The project should demonstrate direct interaction with PostgreSQL.
-
-**Status:** Approved.
+- **Decision:** Use `pg` with raw SQL.
+- **Status:** Approved and implemented in foundation.
 
 ### D-003: No ORM
-
-**Decision:** Do not use Prisma or Drizzle.
-
-**Reason:** The project is database-focused and should demonstrate SQL directly.
-
-**Status:** Approved.
+- **Decision:** Do not use Prisma or Drizzle.
+- **Status:** Approved.
 
 ### D-004: Backend Stack
+- **Decision:** Node.js + TypeScript + Express 5.3.0.
+- **Status:** Approved and scaffolded/partially implemented.
 
-**Decision:** Node.js, TypeScript, and Express.
-
-**Status:** Approved and scaffolded.
-
-### D-005: Architecture Direction
-
-**Decision:** Modular Monolith with a practical Clean Architecture approach.
-
-**Reason:** Maintain clear responsibilities without unnecessary complexity.
-
-**Status:** Approved direction.
+### D-005: Architecture
+- **Decision:** Layered Architecture (simple modular monolith). Not Clean Architecture.
+- **Reason:** Clear responsibilities without unnecessary complexity for a university DB project.
+- **Status:** Approved. Layered folder structure is present in code.
 
 ### D-006: Authentication Token
-
-**Decision:** Use a short-lived Access Token only.
-
-**Explicitly excluded:** Refresh Tokens.
-
-**Reason:** Keep authentication simple and appropriate for the project's scope.
-
-**Status:** Approved.
+- **Decision:** Short-lived Access Token only. No Refresh Token.
+- **Status:** Approved. JWT utility exists; auth endpoints are not implemented.
 
 ### D-007: Financial Data
-
-**Decision:** Use PostgreSQL `NUMERIC(15,2)` for monetary storage.
-
-**Decision:** Do not use JavaScript floating-point arithmetic for financial calculations.
-
-**Status:** Approved.
+- **Decision:** Use PostgreSQL `NUMERIC(15,2)` for money. Do not use JavaScript floating-point arithmetic for financial calculations.
+- **Status:** Approved.
 
 ### D-008: Database Schema Protection
-
-**Decision:** The existing live database schema is treated as frozen.
-
-Any schema change requires explicit approval.
-
-**Status:** Approved.
+- **Decision:** Existing live PostgreSQL schema is frozen/source of truth. Any schema change requires explicit approval.
+- **Status:** Approved.
 
 ### D-009: Financial Record Retention
+- **Decision:** Financial records must not be hard-deleted.
+- **Status:** Approved business rule.
 
-**Decision:** Financial records must not be hard-deleted.
+### D-010: BIGINT Identifier Representation
+- **Decision:** PostgreSQL BIGINT identifiers (including user IDs) are represented as strings in backend code and JWT payloads.
+- **Reason:** Avoid JavaScript number precision loss.
+- **Status:** Approved decision. **Implementation mismatch:** current code still uses `number` for JWT `id` (`src/dtos/jwt.dto.ts`) and related middleware comparisons; align before implementing auth/user features.
 
-**Status:** Approved business rule.
-
----
-
-## 2. Decisions Pending Approval
+## 2. Pending / Unresolved Decisions
 
 ### P-001: Access Token Transport
-
-Possible options:
-
-- Authorization header using Bearer Token.
-- HttpOnly Cookie.
-
-No option has been approved yet.
+- **Evidence:** Current auth middleware reads `Authorization: Bearer <token>`.
+- **Status:** Bearer header is implemented in foundation code, but not explicitly re-confirmed as the final API contract decision.
 
 ### P-002: Session Implementation
+- **Evidence:** `sessions` table exists (one row per user via unique `user_id`); no session code/endpoints exist.
+- **Status:** Pending. Define how JWT and DB sessions relate (if at all) before auth implementation.
 
-The database contains a `sessions` table and allows one session per user.
+### P-003: API Response/Error Contract
+- **Evidence:** Health returns `{ success: true, message }`; errors return `{ status, message, errors? }`.
+- **Status:** Pending formal contract/versioning decision.
 
-The exact implementation relationship between JWT and database sessions must be decided before authentication implementation.
-
-Do not add unnecessary session-management features.
-
-### P-003: API Versioning and Response Contract
-
-The API response structure and versioning convention have not been finalized.
-
-### P-004: Project Folder Structure
-
-The architecture direction is approved, but the exact folders and module boundaries must be agreed upon before implementation.
+### P-004: Folder Structure Details
+- **Evidence:** Layered folders exist; `dtos/` and `interfaces/` also exist; `error.middleware.ts` and `errors/error-codes.ts` are empty placeholders.
+- **Status:** Partially established. Need cleanup/convention decision (naming and where shared types live).
 
 ### P-005: Migration Strategy
+- **Evidence:** No migrations/DDL/seed scripts in repo; live DB is schema source.
+- **Status:** Pending (no schema changes without approval).
 
-The live database schema exists, but no migration or reproducible schema setup is available in the repository.
-
-A migration strategy must be selected without changing the current schema automatically.
-
-### P-006: Database Transaction Consistency
-
-The function `validate_transaction_consistency()` exists but is not attached to a trigger.
-
-The decision to enforce transaction-shape validation in the backend or change the database remains pending.
+### P-006: Transaction Consistency Enforcement
+- **Evidence:** `validate_transaction_consistency()` exists in DB but is not attached to any trigger.
+- **Status:** Pending (backend enforcement vs. approved DB change).
 
 ### P-007: Testing Framework
+- **Evidence:** `npm test` is a stub that exits 1; no test framework/suite.
+- **Status:** Pending.
 
-No test framework is currently configured.
-
-### P-008: Git and Documentation Tracking
-
-The `docs/` directory is currently ignored by `.gitignore`.
-
-Whether to track the documentation must be resolved.
+### P-008: Git/Documentation Tracking
+- **Evidence:** `docs/` files are currently tracked by git; `.gitignore` does not ignore `docs/`.
+- **Status:** Previously unresolved; current repo state indicates docs are tracked. Confirm if this is the intended policy.
 
 ### P-009: Dependencies
-
-The decision to keep or remove currently unused dependencies must be made after reviewing the actual implementation requirements.
-
----
+- **Evidence:** `bcrypt`, `jsonwebtoken`, and `zod` are used by current foundation code. `nodemon` is installed but unused by scripts/source.
+- **Status:** Pending cleanup/confirmation.
 
 ## 3. Decision Rules
 
 - Do not implement a pending decision as if it were approved.
-- Do not change an approved decision without discussing the impact.
+- Do not change an approved decision without discussing impact.
 - Record significant new decisions in this file.
-- Prefer the simplest solution that satisfies the project requirements.
-- Do not introduce complexity only because it is common in larger systems.
+- Prefer the simplest solution that satisfies project requirements.

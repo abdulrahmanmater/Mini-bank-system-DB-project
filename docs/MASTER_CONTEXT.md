@@ -2,114 +2,70 @@
 
 ## Purpose
 
-This file is the main entry point for any developer or AI coding agent working on the project.
-
-Its purpose is to provide a quick understanding of the project and direct the reader to the relevant documentation without duplicating every detail.
+This file is the main entry point for any developer or AI coding agent working on the project. It provides a quick, verified understanding of the project and points to the authoritative documents.
 
 ## Project Overview
 
-Mini Banking System is a university database-focused project.
+Mini Banking System is a university database-focused project with a demonstration backend and planned frontend.
 
-The primary objective is to demonstrate:
-
-- Relational database design.
-- Database constraints and relationships.
-- SQL queries and transactions.
-- Data integrity and consistency.
-- Double-entry bookkeeping.
+Primary objectives:
+- Relational database design and SQL.
+- Constraints, relationships, and data integrity.
+- Transactions and double-entry bookkeeping.
 - Backend integration with PostgreSQL.
-- A frontend that demonstrates the system's functionality.
+- A frontend that demonstrates system functionality.
 
-The Backend and Frontend support the database project. They should not introduce unnecessary complexity.
+The backend and frontend support the database project. Do not add unnecessary complexity.
+
+## Current Implementation Snapshot (verified from source)
+
+- Backend stack: Node.js, TypeScript (`strict`), Express 5.3.0, PostgreSQL access via `pg` (raw SQL), Zod, JWT, bcrypt.
+- Architecture: **Layered Architecture** (approved). No Clean Architecture/DDD layering.
+- Implemented endpoint: `GET /api/health` only.
+- API foundation present: app middleware stack, `/api` router mount, not-found middleware, global error handler, Zod validation middleware, auth/authorize middleware, JWT/password utilities, env config, DB pool bootstrap.
+- Feature modules (auth/users/accounts/controllers/services/repositories/validators/routes) are mostly empty placeholders; no business feature endpoints are implemented.
+- `npm test` is a stub (`echo "No tests configured" && exit 1`); no automated test suite exists.
+- PostgreSQL schema is live and treated as source of truth; no schema/migration files in repo.
 
 ## Documentation Reading Order
 
-Before making changes, read:
+1. `AGENTS.md` — agent rules and guardrails.
+2. `docs/PROJECT_CONTEXT.md` — purpose, scope, and current status.
+3. `docs/DATABASE_SCHEMA.md` — verified live schema (source of truth for DB structure).
+4. `docs/BUSINESS_RULES.md` — business rules to enforce in backend.
+5. `docs/ARCHITECTURE.md` — approved layered structure and responsibilities.
+6. `docs/CODING_STANDARDS.md` — coding conventions.
+7. `docs/DECISIONS.md` — approved/pending decisions.
+8. `docs/DEVELOPMENT_STATUS.md` — current implementation status.
+9. `docs/DEVELOPMENT_PLAN.md` — next work and known gaps.
+10. `docs/CHANGELOG.md` — recorded changes.
 
-1. `AGENTS.md` — General project instructions and restrictions.
-2. `docs/PROJECT_CONTEXT.md` — Project purpose, scope, and business requirements.
-3. `docs/DATABASE_SCHEMA.md` — Existing database structure and constraints.
-4. `docs/DEVELOPMENT_PLAN.md` — Current implementation status and next steps.
-5. `docs/DECISIONS.md` — Approved decisions and unresolved questions.
+## Confirmed Decisions
 
-Read additional documents when relevant:
+- PostgreSQL 18.4 (`mini_bank_system`, `public`) is the source of truth; schema is frozen unless explicitly approved.
+- Node.js + TypeScript + Express 5.3.0.
+- `pg` with raw SQL only. No Prisma/Drizzle.
+- Zod for validation.
+- JWT + bcrypt utilities are approved for auth foundation.
+- Short-lived Access Token only. No Refresh Token.
+- Layered Architecture (not Clean Architecture).
+- PostgreSQL BIGINT identifiers (including user IDs) are represented as strings in backend code and JWT payloads.
+- No database schema changes without explicit approval.
+- No unnecessary abstractions or overengineering.
 
-- `docs/ARCHITECTURE.md`
-- `docs/BUSINESS_RULES.md`
-- `docs/CODING_STANDARDS.md`
-- `docs/DEVELOPMENT_STATUS.md`
-- `docs/CHANGELOG.md`
+## Key Guardrails
 
-## Current Technical Stack
+- Do not invent schema objects, business rules, or implemented features.
+- Do not claim tests pass; `npm test` is a stub.
+- Do not log or expose secrets, password hashes, tokens, or sensitive request bodies.
+- For money use PostgreSQL `NUMERIC(15,2)` and safe backend handling (no JS float arithmetic).
+- Create `users` + subtype rows (`customers`/`employees`) atomically where required by deferred DB triggers.
 
-- Node.js
-- TypeScript
-- Express.js
-- PostgreSQL
-- `pg` for database access
-- Zod for validation
-- bcrypt for password hashing
-- JWT for access tokens
+## Current Known Gaps / Risks
 
-No Prisma or Drizzle.
-
-## Architecture Direction
-
-The project follows a Modular Monolith with a practical Clean Architecture approach.
-
-Maintain clear separation of responsibilities without introducing unnecessary abstractions, layers, or design patterns.
-
-## Important Project Rules
-
-1. The existing live PostgreSQL schema is the source of truth.
-2. Do not modify the database schema without explicit approval.
-3. Do not assume that a database table means its corresponding API feature is implemented.
-4. Do not mark a feature complete without implementation evidence or verified tests.
-5. Do not introduce unnecessary dependencies or abstractions.
-6. Keep business logic independent of Express and PostgreSQL implementation details where practical.
-7. Use database transactions for operations that must succeed or fail together.
-8. Use parameterized SQL queries.
-9. Never use JavaScript floating-point arithmetic for financial calculations.
-10. Keep documentation synchronized with actual implementation.
-
-## Authentication Decision
-
-- Use short-lived Access Tokens only.
-- Do not implement Refresh Tokens.
-- The remaining authentication implementation details must follow the approved decisions in `DECISIONS.md`.
-
-## Development Principle
-
-Build the smallest correct implementation that demonstrates the required database and backend concepts.
-
-Professional code does not mean maximum abstraction or complexity.
-
-## Evidence Priority
-
-When information conflicts, use this priority:
-
-1. Actual source code.
-2. Live database state.
-3. Verified test results.
-4. Current project documentation.
-5. Previous discussions or assumptions.
-
-Report conflicts instead of silently choosing an unsupported assumption.
-
-## Agent Workflow
-
-Before implementation:
-
-1. Read the relevant documentation.
-2. Inspect the existing source code.
-3. Inspect the relevant database structure when necessary.
-4. Identify missing information and unresolved decisions.
-5. Avoid changing unrelated parts of the project.
-
-After implementation:
-
-1. Run the relevant checks.
-2. Report exactly what changed.
-3. Report what was verified.
-4. Update the relevant documentation.
-5. Do not claim tests passed unless they were actually executed.
+- No real auth/users/accounts/transactions API implementation yet.
+- API response/error contract is not fully finalized (health uses `{success,message}`; errors use `{status,message,...}`).
+- `TokenPayload.id` is currently typed as `number` in code while the confirmed decision requires BIGINT IDs as strings (documentation/implementation mismatch to resolve before feature work).
+- `validate_transaction_consistency()` exists in DB but is not trigger-attached.
+- `.env.example` DB name (`mini_bank`) differs from verified DB name (`mini_bank_system`).
+- No migration/seed/test/CI setup in repository.
