@@ -32,3 +32,14 @@ export const registerCustomerSchema = z.object({
 });
 
 export type RegisterCustomerInput = z.infer<typeof registerCustomerSchema>["body"];
+
+export const loginSchema = z.object({
+  body: z.object({
+    email: z.string().trim().toLowerCase().email().max(255),
+    password: z.string().min(1),
+  }),
+  params: z.object({}).optional(),
+  query: z.object({}).optional(),
+});
+
+export type LoginInput = z.infer<typeof loginSchema>["body"];

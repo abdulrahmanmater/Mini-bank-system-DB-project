@@ -53,23 +53,23 @@ Current global error handler returns:
 - Unexpected/unknown DB/internal errors return safe generic message (`"Internal Server Error"`), no SQL/stack details.
 - A machine-readable error `code` field is not established in current source (placeholder exists); adding it is **PROPOSED/TBD**.
 
-### 2.5 Authentication / Authorization (approved decisions)
+### 2.5 Authentication / Authorization (implemented; approved decisions)
 
 - Auth scheme: `Authorization: Bearer <access_token>`.
 - Access token: short-lived JWT, no refresh token.
-- JWT claims: `id`, `role`, `sid` (approved).
-  - `id`: authenticated user ID (`users.user_id`) as a BIGINT string.
+- JWT claims (implemented): `id`, `role`, `sid`.
+  - `id`: authenticated user ID (`users.user_id`) as a BIGINT string (validated as a positive-integer string).
   - `role`: `CUSTOMER` | `EMPLOYEE` | `ADMIN`.
-  - `sid`: session identifier linked to the DB session for that token.
+  - `sid`: session UUID linked to the DB session for that token.
 - The complete JWT is hashed using SHA-256. The hash is stored in `sessions.session_token_hash`.
-- Protected requests must validate the JWT and verify the corresponding DB session, token hash, expiration, and user status (see C-05 for the logout idempotency exception when a valid, unexpired JWT has no corresponding DB session).
-- Logout deletes the DB session, invalidating the token immediately.
-- One active session per user; a new login replaces the previous session.
+- Protected requests validate the JWT and the corresponding DB session (`session_id`/`sid`, `user_id`/`id`, token hash, expiry, user status, and role; see C-05 for the logout idempotency exception when a valid, unexpired JWT has no corresponding DB session).
+- Logout independently verifies the JWT, deletes the matching DB session when present, and returns `200` when a valid, unexpired JWT has no corresponding DB session (approved idempotent behavior).
+- One active session per user; a new login creates or replaces the previous session.
 - Suspended users (`users.status = SUSPENDED`) cannot log in or use the API.
 - PENDING and REJECTED customers may log in to view their registration status, but cannot perform financial operations.
 - Registration does not auto-login.
 
-**Implementation note (current source):** existing `auth` middleware verifies JWT signature/payload only; it does not yet verify DB session/hash/expiry/user status. This is a known gap; contracts below describe the approved target behavior.
+**Implementation note (current source):** Authentication endpoints and DB-session-aware `auth` middleware are implemented in code (not runtime-verified against PostgreSQL in repository checks). Login creates/replaces the user's single `sessions` row; protected requests require a matching unexpired DB session and `ACTIVE` user; logout verifies the JWT independently and returns `200` when the referenced session is already absent.
 
 ### 2.6 Employee Identity Rule (approved)
 
@@ -276,7 +276,7 @@ Example:
 - **Description:** Verify credentials, create/replace active DB session, issue access JWT.
 - **Auth:** None.
 - **Authorization:** Public endpoint; result subject to approved status rules.
-- **Status:** Planned.
+- **Status:** Implemented.
 - **Status codes:** 200, 400, 401, 403, 500.
 
 ### B. Request
@@ -306,43 +306,40 @@ Example:
     "token_type": "Bearer",
     "expires_in": 1800,
     "user": {
-      "id": "123",
+      "user_id": "123",
       "full_name": "Ali Ahmad",
       "email": "ali@example.com",
       "role": "CUSTOMER",
       "status": "ACTIVE",
-      "customer": {
-        "approval_status": "PENDING"
-      },
-      "employee": null
+      "approval_status": "PENDING"
     }
   }
 }
 ```
 
-Notes: `expires_in` unit (seconds) is **PROPOSED**. `customer`/`employee` payload shape is **PROPOSED** (include relevant subtype only). The JWT payload must include `id`, `role`, `sid` (approved); token string is not stored raw, only its SHA-256 hash.
+Notes: `expires_in` is calculated from the issued JWT as `exp - iat` (seconds). `user.approval_status` is included only for CUSTOMER users; EMPLOYEE/ADMIN responses do not include subtype-specific fields here. The JWT payload contains `id` (string), `role`, and `sid`; the complete token is SHA-256 hashed and only the hash is stored in `sessions.session_token_hash`.
 
 ### D. Error Responses
 
 - 400 Bad Request (validation/invalid JSON).
-- 401 Unauthorized: invalid credentials (generic message, PROPOSED: `"Invalid email or password"`).
-- 403 Forbidden: suspended user (`"Account is suspended"`, PROPOSED message; suspension block is approved).
+- 401 Unauthorized: invalid credentials (generic message: `"Invalid email or password"`).
+- 403 Forbidden: suspended user (`"Account is suspended"`; suspension block is approved and implemented).
 - 500 Internal Server Error.
 
 ### E. Business Rules
 
 - Suspended users cannot log in.
 - PENDING and REJECTED customers may log in to view registration status, but cannot perform financial operations.
-- One active session per user: new login replaces previous session.
+- One active session per user: new login creates or replaces the previous session.
 - JWT is linked to DB session (`sid` + SHA-256 token hash stored in `sessions.session_token_hash`).
 - No refresh token.
 - Failed login logging to `failed_attempts` is **deferred** (not part of initial authentication implementation).
 
 ### F. Database Impact
 
-- Reads: `users`; subtype `customers` or `employees` as needed.
-- Inserts/updates/deletes: `sessions` (replace existing session for same `user_id`; enforce one-session-per-user).
-- Transaction: **recommended** for session replacement + token issuance consistency.
+- Reads: `users` with `LEFT JOIN customers` (for customer approval status).
+- Inserts/updates/deletes: `sessions` — single-statement atomic upsert (`INSERT ... ON CONFLICT (user_id) DO UPDATE`) replaces the existing session for the same `user_id`.
+- Transaction: single atomic upsert; no separate DELETE-then-INSERT sequence.
 - Concurrency: unique `sessions.user_id` and `sessions.session_token_hash` enforce integrity.
 
 ---
@@ -355,8 +352,8 @@ Notes: `expires_in` unit (seconds) is **PROPOSED**. `customer`/`employee` payloa
 - **Description:** Return current authenticated user profile/status.
 - **Auth:** Yes (`Bearer` token).
 - **Authorization:** Any authenticated user; suspended users must be rejected.
-- **Status:** Planned.
-- **Status codes:** 200, 401, 403, 500.
+- **Status:** Implemented.
+- **Status codes:** 200, 401, 403, 404, 500.
 
 ### B. Request
 
@@ -370,46 +367,39 @@ Notes: `expires_in` unit (seconds) is **PROPOSED**. `customer`/`employee` payloa
   "status": "success",
   "data": {
     "user": {
-      "id": "123",
+      "user_id": "123",
       "full_name": "Ali Ahmad",
       "email": "ali@example.com",
-      "phone": "0790000000",
       "role": "CUSTOMER",
       "status": "ACTIVE",
-      "created_at": "2026-12-15T10:00:00.000Z",
-      "updated_at": "2026-12-15T10:00:00.000Z",
-      "customer": {
-        "national_id": "NID123456",
-        "date_of_birth": "2000-05-10",
-        "address": "Amman, Jordan",
-        "approval_status": "PENDING",
-        "reviewed_by": null,
-        "reviewed_at": null
-      },
-      "employee": null
+      "approval_status": "PENDING"
     }
   }
 }
 ```
 
+`approval_status` is present for CUSTOMER users only.
+
 ### D. Error Responses
 
-- 401 Unauthorized: missing/invalid/expired token, missing/invalid DB session, or token hash mismatch.
-- 403 Forbidden: suspended user (approved behavior; message PROPOSED).
+- 401 Unauthorized: missing/malformed/invalid/expired JWT or missing/mismatched/expired DB session.
+- 403 Forbidden: suspended user.
+- 404 Not Found: user no longer exists (`"User not found"`).
 - 500 Internal Server Error.
 
 ### E. Business Rules
 
-- Protected request validation checks JWT and DB session/token hash/expiration/user status.
+- Protected request validation checks JWT, matching DB session/token hash/expiration, user role, and user status.
 - Suspended users cannot use the API.
 - PENDING/REJECTED customers may access this endpoint to view registration status.
 - Must not expose `password_hash` or `session_token_hash`.
+- Response returns only safe profile fields (`user_id`, `full_name`, `email`, `role`, `status`, and customer-only `approval_status`).
 
 ### F. Database Impact
 
-- Reads: `users`, `customers` or `employees`, `sessions`.
-- Updates: `sessions.last_activity_at` (PROPOSED; no DB trigger/automatic update).
-- Transaction: no (or small transaction if updating last activity).
+- Reads: `sessions` (via `auth` middleware), `users`, and `customers` for CUSTOMER `approval_status` (via `LEFT JOIN`).
+- Updates: `sessions.last_activity_at` is **PROPOSED** and not currently updated by the middleware or endpoint (no DB trigger/automatic update).
+- Transaction: no.
 
 ---
 
@@ -420,8 +410,8 @@ Notes: `expires_in` unit (seconds) is **PROPOSED**. `customer`/`employee` payloa
 - **Method/URL:** `POST /api/auth/logout`
 - **Description:** Invalidate current user session (idempotent for already-logged-out session when JWT is still valid).
 - **Auth:** Yes (valid JWT required).
-- **Authorization:** Valid JWT required. DB session must match when a session exists; if the JWT is valid but the DB session no corresponding DB session exists, return success (idempotent).
-- **Status:** Planned.
+- **Authorization:** Valid JWT required. DB session must match when a session exists; if the JWT is valid but no corresponding DB session exists, return success (idempotent).
+- **Status:** Implemented.
 - **Status codes:** 200, 401, 500.
 
 ### B. Request
@@ -444,7 +434,7 @@ Returned when an active matching session is deleted, or when the JWT is valid bu
 
 ### D. Error Responses
 
-- 401 Unauthorized: missing JWT, invalid JWT signature, or expired JWT.
+- 401 Unauthorized: missing or malformed `Authorization` header, invalid/expired JWT, or invalid JWT payload.
 - 401 Unauthorized: DB session exists but does not match `sid`, user, or token hash.
 - 401 Unauthorized: DB session is expired.
 - 500 Internal Server Error.
@@ -458,14 +448,15 @@ Returned when an active matching session is deleted, or when the JWT is valid bu
 - If the DB session is expired: `401 Unauthorized`.
 - Do not delete other sessions.
 - No refresh token exists.
+- Logout verifies the JWT independently (does not use `auth` middleware) and does not require `users.status = ACTIVE`.
 
-**Implementation note (approved target design):** current auth middleware verifies JWT only; target design requires DB-session validation for protected routes. Logout must verify the JWT independently (signature/expiry/claims) so it can return `200` for the valid-JWT/already-deleted-session idempotent case, while still rejecting missing/invalid/expired JWTs and never weakening JWT verification.
+**Implementation note (current source):** Logout independently verifies the JWT (`verifyAccessToken`), hashes the complete token, looks up the session by `sid`, returns `200` with no deletion if absent, validates `session_id`/`user_id`/`session_token_hash`/`expires_at` when present, and conditionally deletes only a matching unexpired session.
 
 ### F. Database Impact
 
-- Reads: `sessions` (lookup by `sid`/user/token-hash context as designed).
-- Deletes: current matching `sessions` row only (if present).
-- Transaction: no (single-statement delete is sufficient).
+- Reads: `sessions` joined with `users` (lookup by `sid`).
+- Deletes: matching `sessions` row only, using `session_id`, `user_id`, `session_token_hash`, and unexpired `expires_at`.
+- Transaction: no (single-statement conditional delete).
 
 ---
 
@@ -1386,8 +1377,8 @@ Note: `total_amount` is calculated (`amount + fee_amount`), not a DB column.
 | HTTP | When                                                                                                                                                           | Message example                                                                     |
 | ---: | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
 |  400 | Validation/invalid JSON/invalid id                                                                                                                             | `Validation failed`, `Invalid JSON body`                                            |
-|  401 | Missing/invalid/expired JWT, bad credentials, or protected-request auth failure (e.g., DB session missing/expired/mismatch for non-logout protected endpoints) | `Missing or malformed authorization header`, `Invalid email or password` (PROPOSED) |
-|  403 | Role/ownership/suspended/not approved for action                                                                                                               | `Forbidden`, `Account is suspended` (PROPOSED)                                      |
+|  401 | Missing/invalid/expired JWT, bad credentials, or protected-request auth failure (e.g., DB session missing/expired/mismatch for non-logout protected endpoints) | `Missing or malformed authorization header`, `Invalid email or password`, `Invalid or expired token`, `Invalid or expired session` |
+|  403 | Role/ownership/suspended/not approved for action                                                                                                               | `Forbidden`, `Account is suspended`                                                 |
 |  404 | Resource not found                                                                                                                                             | `Customer not found`                                                                |
 |  409 | Unique conflict/state conflict/insufficient funds/limit/idempotency                                                                                            | `Email already exists`, `Insufficient funds` (PROPOSED)                             |
 |  413 | Payload too large                                                                                                                                              | `Request body too large`                                                            |
@@ -1411,8 +1402,8 @@ Note: `total_amount` is calculated (`amount + fee_amount`), not a DB column.
 ## 6. Consistency / Discrepancy Notes
 
 - `GET /api/health` is implemented but uses `{success,message}` not `{status,data}`. This is an existing contract inconsistency (TBD to normalize).
-- Auth middleware currently validates JWT signature/payload only; it does not yet check DB session/token hash/expiry/user status. Approved decision requires DB-session-backed validation; implementation must align (planned).
-- `src/dtos/jwt.dto.ts` currently types `id` and `role` only; approved decision requires `sid` claim as well. This is a known implementation/doc gap (planned).
+- Authentication endpoints and DB-session-aware `auth` middleware are implemented in code but not runtime-verified against live PostgreSQL in repository checks. Protected requests validate JWT signature/payload plus DB session token hash/expiry and user status/role.
+- `src/dtos/jwt.dto.ts` types `id: string`, `role`, and `sid: string`; JWT signing/verification validates a positive-integer string `id`, the `UserRole` enum, and a UUID `sid`.
 - `customers.user_id` is the customer identifier in DB (no separate `customer_id` column). API path param name `customer_id` is a contract naming choice but must map to `customers.user_id`.
 - Employee-referenced fields (`processed_by_employee_id`, `opened_by_employee_id`, `reviewed_by`) are FKs to `employees.user_id` (same value as employee's `users.user_id`). JWT identifies user; backend resolves employee record by `employees.user_id`.
 - `transactions.total_amount` does not exist in DB; if returned by API it is a calculated field (`amount + fee_amount` for normal debit/credit semantics as documented per endpoint).

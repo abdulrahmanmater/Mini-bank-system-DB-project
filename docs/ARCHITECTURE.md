@@ -63,22 +63,22 @@ Implemented foundation:
 - `src/server.ts`: DB connect before listen, listen error handling, graceful shutdown (SIGINT/SIGTERM), DB disconnect/cleanup.
 - `src/config/env.ts`: dotenv loading + env validation.
 - `src/config/database.ts`: `pg` Pool and connect/disconnect helpers.
-- `src/routes/index.ts`: empty base router (`Router()`), mounted by app.
-- `src/middlewares/`: auth, authorize, canManageUser, validate (Zod), not-found, global-error-handler implemented; `error.middleware.ts` is empty placeholder.
+- `src/routes/index.ts`: base API router mounted by app; mounts the auth router at `/auth` (exposed under `/api/auth`).
+- `src/routes/auth.routes.ts`, `src/controllers/auth.controller.ts`, `src/services/auth.service.ts`, `src/repositories/auth.repository.ts`, `src/validators/auth.validator.ts`: implement customer registration, login, `GET /api/auth/me`, and `POST /api/auth/logout` (implementation is code/source-verified only; no DB-connected runtime integration tests or automated test suite). Login creates/replaces the single DB session with JWT `sid` + SHA-256 token hash; logout verifies the JWT independently and supports idempotent repeated logout when the session is already absent.
+- `src/middlewares/`: `auth` validates JWT + matching DB session (session ID/user ID, token hash, expiry, user status, role); authorize, canManageUser, validate (Zod), not-found, global-error-handler implemented; `error.middleware.ts` is empty placeholder.
 - `src/errors/`: AppError + HTTP error subclasses implemented; `error-codes.ts` is empty.
-- `src/utils/`: JWT and password helpers implemented.
+- `src/utils/`: JWT (`id` string, `role`, `sid`), password, and SHA-256 token-hash helpers implemented.
 - `src/constants/status.ts`: role/status code enums.
 
 Not implemented (placeholders/empty):
-- Feature controllers, services, repositories, validators, and feature route files.
-- Authentication endpoints.
-- Any business feature endpoint beyond health.
+- Non-authentication feature controllers, services, repositories, validators, and feature route files remain placeholders/empty.
+- Business feature endpoints beyond health and authentication (customers, accounts, transactions, beneficiaries, fees/limits, audit logs, failed attempts, reports, journal entries).
 
 ## 6. Request Lifecycle (Current)
 
 1. Request enters Express app (`app.ts`).
 2. Global middleware runs (helmet, cors, body parsers).
-3. Route handler/mounted router handles request (currently only `/api/health` and empty `/api` router).
+3. Route handler/mounted router handles request (currently `/api/health` and `/api/auth/*` routes for customer registration, login, `/me`, and logout).
 4. If no route matches, `notFound` creates `NotFoundError`.
 5. `globalErrorHandler` formats errors and handles known body-parser/DB/app errors.
 
@@ -109,14 +109,14 @@ For future features:
 - Use safe locking (`FOR UPDATE`) where concurrency/race conditions matter.
 - Do not use floating-point JS arithmetic for money.
 
-## 9. Security / Auth Notes (Foundation)
+## 9. Security / Auth Notes
 
-- JWT and bcrypt utilities exist.
-- Auth middleware expects `Authorization: Bearer <token>` and attaches `req.user`.
+- JWT, bcrypt, and SHA-256 token-hash utilities exist and are used by implemented authentication flows.
+- Auth middleware expects `Authorization: Bearer <token>`, verifies the JWT claims (`id` string, `role`, `sid`) and the matching DB session (session ID/user ID, token hash, expiry, user status, role), and attaches `req.user`; suspended users return `403`, while missing/invalid/expired JWT or session failures return `401`.
 - Authorization middleware checks role.
-- No auth endpoints/session lifecycle implementation exists yet.
+- Authentication endpoints and session lifecycle are implemented in code: customer registration creates user+customer atomically with no auto-login; login atomically creates/replaces the user's single `sessions` row and stores only the SHA-256 JWT hash; `GET /api/auth/me` uses `auth` middleware and returns safe profile fields; `POST /api/auth/logout` verifies the JWT independently (does not use `auth` middleware), deletes the matching unexpired session when present, and returns `200` idempotently when a valid JWT has no corresponding DB session. Not runtime-verified against live PostgreSQL; no automated test suite exists.
 - Access token is short-lived by design decision (no refresh token).
-- Confirmed decision: PostgreSQL BIGINT IDs (including user IDs) are represented as strings in backend/JWT. Current code still uses numeric JWT payload `id`; align before implementing auth features.
+- Confirmed decision: PostgreSQL BIGINT IDs (including user IDs) are represented as strings in backend/JWT. Implemented in authentication: `TokenPayload` has `id: string`, `role`, and `sid`; JWT signing/verification validates a positive-integer string `id` and UUID `sid` (the historical numeric JWT `id` mismatch has been resolved).
 
 ## 10. Explicit Non-Goals
 

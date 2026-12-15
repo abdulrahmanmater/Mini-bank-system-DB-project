@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 
 import pool from "../config/database";
+import { UserRole } from "../constants/status";
 import type { RegisterCustomerInput } from "../validators/auth.validator";
 
 export interface CreatedCustomerUser {
@@ -36,6 +37,47 @@ interface CustomerRow {
   approval_status: "PENDING";
   reviewed_by: string | null;
   reviewed_at: Date | null;
+}
+
+export interface LoginUserRecord {
+  id: string;
+  full_name: string;
+  email: string;
+  role: UserRole;
+  status: "ACTIVE" | "SUSPENDED";
+  password_hash: string;
+  approval_status: "PENDING" | "APPROVED" | "REJECTED" | null;
+}
+
+export interface ReplaceSessionInput {
+  sessionId: string;
+  userId: string;
+  tokenHash: string;
+  expiresAt: Date;
+}
+
+export interface DeleteMatchingSessionInput {
+  sessionId: string;
+  userId: string;
+  tokenHash: string;
+}
+
+export interface AuthSessionRecord {
+  session_id: string;
+  user_id: string;
+  session_token_hash: string;
+  expires_at: Date;
+  role: UserRole;
+  status: "ACTIVE" | "SUSPENDED";
+}
+
+export interface UserProfileRecord {
+  user_id: string;
+  full_name: string;
+  email: string;
+  role: UserRole;
+  status: "ACTIVE" | "SUSPENDED";
+  approval_status: "PENDING" | "APPROVED" | "REJECTED" | null;
 }
 
 const createUser = async (
@@ -118,4 +160,116 @@ export const createCustomerAccount = async (
   } finally {
     client.release();
   }
+};
+
+export const findUserForLogin = async (
+  email: string,
+): Promise<LoginUserRecord | null> => {
+  const result = await pool.query<LoginUserRecord>(
+    `
+      SELECT
+        u.user_id::text AS id,
+        u.full_name,
+        u.email,
+        u.role,
+        u.status,
+        u.password_hash,
+        c.approval_status
+      FROM users AS u
+      LEFT JOIN customers AS c ON c.user_id = u.user_id
+      WHERE u.email = $1
+      LIMIT 1
+    `,
+    [email],
+  );
+
+  return result.rows[0] ?? null;
+};
+
+export const findSessionWithUser = async (
+  sessionId: string,
+): Promise<AuthSessionRecord | null> => {
+  const result = await pool.query<AuthSessionRecord>(
+    `
+      SELECT
+        s.session_id::text AS session_id,
+        s.user_id::text AS user_id,
+        s.session_token_hash,
+        s.expires_at,
+        u.role,
+        u.status
+      FROM sessions AS s
+      INNER JOIN users AS u ON u.user_id = s.user_id
+      WHERE s.session_id = $1
+      LIMIT 1
+    `,
+    [sessionId],
+  );
+
+  return result.rows[0] ?? null;
+};
+
+export const findUserProfileById = async (
+  userId: string,
+): Promise<UserProfileRecord | null> => {
+  const result = await pool.query<UserProfileRecord>(
+    `
+      SELECT
+        u.user_id::text AS user_id,
+        u.full_name,
+        u.email,
+        u.role,
+        u.status,
+        c.approval_status
+      FROM users AS u
+      LEFT JOIN customers AS c ON c.user_id = u.user_id
+      WHERE u.user_id = $1::bigint
+      LIMIT 1
+    `,
+    [userId],
+  );
+
+  return result.rows[0] ?? null;
+};
+
+export const replaceUserSession = async (
+  input: ReplaceSessionInput,
+): Promise<void> => {
+  await pool.query(
+    `
+      INSERT INTO sessions (
+        session_id,
+        user_id,
+        session_token_hash,
+        expires_at
+      )
+      VALUES ($1, $2, $3, $4)
+      ON CONFLICT (user_id) DO UPDATE
+      SET
+        session_id = EXCLUDED.session_id,
+        session_token_hash = EXCLUDED.session_token_hash,
+        expires_at = EXCLUDED.expires_at
+    `,
+    [
+      input.sessionId,
+      input.userId,
+      input.tokenHash,
+      input.expiresAt,
+    ],
+  );
+};
+
+export const deleteMatchingSession = async (
+  input: DeleteMatchingSessionInput,
+): Promise<void> => {
+  await pool.query(
+    `
+      DELETE FROM sessions
+      WHERE session_id = $1::uuid
+        AND user_id = $2::bigint
+        AND session_token_hash = $3
+        AND expires_at > CURRENT_TIMESTAMP
+    `,
+    [input.sessionId, input.userId, input.tokenHash],
+  );
 };

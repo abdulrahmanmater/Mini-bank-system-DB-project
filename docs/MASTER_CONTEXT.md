@@ -21,9 +21,9 @@ The backend and frontend support the database project. Do not add unnecessary co
 
 - Backend stack: Node.js, TypeScript (`strict`), Express 5.3.0, PostgreSQL access via `pg` (raw SQL), Zod, JWT, bcrypt.
 - Architecture: **Layered Architecture** (approved). No Clean Architecture/DDD layering.
-- Implemented endpoint: `GET /api/health` only.
-- API foundation present: app middleware stack, `/api` router mount, not-found middleware, global error handler, Zod validation middleware, auth/authorize middleware, JWT/password utilities, env config, DB pool bootstrap.
-- Feature modules (auth/users/accounts/controllers/services/repositories/validators/routes) are mostly empty placeholders; no business feature endpoints are implemented.
+- Implemented endpoints: `GET /api/health`, `POST /api/auth/register/customer`, `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/logout`.
+- API foundation present: app middleware stack, `/api` router mount, not-found middleware, global error handler, Zod validation middleware, JWT + DB-session validation middleware (`src/middlewares/auth.middleware.ts`), authorize middleware, JWT/password/SHA-256 token-hash utilities, env config, DB pool bootstrap.
+- Authentication feature modules are implemented; other feature modules (users/accounts/transactions/etc.) remain mostly placeholders.
 - `npm test` is a stub (`echo "No tests configured" && exit 1`); no automated test suite exists.
 - PostgreSQL schema is live and treated as source of truth; no schema/migration files in repo.
 
@@ -46,8 +46,10 @@ The backend and frontend support the database project. Do not add unnecessary co
 - Node.js + TypeScript + Express 5.3.0.
 - `pg` with raw SQL only. No Prisma/Drizzle.
 - Zod for validation.
-- JWT + bcrypt utilities are approved for auth foundation.
+- JWT + bcrypt utilities are approved for authentication.
 - Short-lived Access Token only. No Refresh Token.
+- Authentication JWT claims: `id` (BIGINT string), `role`, `sid`; the complete JWT is SHA-256 hashed and stored in `sessions.session_token_hash`.
+- Authentication session behavior: login creates or replaces the user's single session; protected requests validate the JWT and matching database session; logout verifies the JWT independently and supports idempotent repeated logout when the session is already absent.
 - Layered Architecture (not Clean Architecture).
 - PostgreSQL BIGINT identifiers (including user IDs) are represented as strings in backend code and JWT payloads.
 - No database schema changes without explicit approval.
@@ -63,9 +65,8 @@ The backend and frontend support the database project. Do not add unnecessary co
 
 ## Current Known Gaps / Risks
 
-- No real auth/users/accounts/transactions API implementation yet.
-- API response/error contract is not fully finalized (health uses `{success,message}`; errors use `{status,message,...}`).
-- `TokenPayload.id` is currently typed as `number` in code while the confirmed decision requires BIGINT IDs as strings (documentation/implementation mismatch to resolve before feature work).
+- Authentication endpoints and JWT/DB-session middleware are implemented in code but not runtime-verified against live PostgreSQL in repository checks; users/accounts/transactions/etc. APIs remain unimplemented.
+- API response/error contract is not fully finalized (health uses `{success,message}`; errors use `{status,message,...}`; auth feature successes use `{status:"success",data}`).
 - `validate_transaction_consistency()` exists in DB but is not trigger-attached.
 - `.env.example` DB name (`mini_bank`) differs from verified DB name (`mini_bank_system`).
 - No migration/seed/test/CI setup in repository.

@@ -4,10 +4,10 @@
 Mini Banking System: a university database-focused project with a demonstration backend and planned frontend. The backend is a TypeScript + Express 5 API over PostgreSQL. The PostgreSQL schema implements a 16-table banking design with double-entry accounting.
 
 ## Current state
-- The backend is a layered scaffold plus foundation utilities/middleware; most feature endpoints are not implemented.
-- Implemented now: `GET /api/health` (`src/app.ts`), startup/shutdown and DB bootstrap (`src/server.ts`), env validation (`src/config/env.ts`), `pg` Pool connection helpers (`src/config/database.ts`), and a base API router mounted at `/api` (`src/routes/index.ts`).
-- Foundation code present: error classes, global error handler, not-found middleware, Zod validation middleware, auth/authorization middleware, JWT/password utilities, and shared status/constants/types/interfaces.
-- Feature modules are placeholders (empty files) under `src/controllers`, `src/services`, `src/repositories`, `src/routes` (except `index.ts`), and `src/validators`.
+- The backend is a TypeScript + Express 5 API over PostgreSQL with a layered structure. Authentication endpoints and JWT + database-session validation middleware are implemented; most other feature endpoints are not implemented.
+- Implemented now: `GET /api/health` (`src/app.ts`), `POST /api/auth/register/customer`, `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/logout`, JWT + database-session validation middleware (`src/middlewares/auth.middleware.ts`), startup/shutdown and DB bootstrap (`src/server.ts`), env validation (`src/config/env.ts`), `pg` Pool connection helpers (`src/config/database.ts`), and a base API router mounted at `/api` (`src/routes/index.ts`).
+- Foundation code present: error classes, global error handler, not-found middleware, Zod validation middleware, auth/authorization middleware, JWT/password/SHA-256 token-hash utilities, and shared status/constants/types/interfaces.
+- Authentication modules are implemented; other feature modules remain placeholders (empty files) under `src/controllers`, `src/services`, `src/repositories`, `src/routes`, and `src/validators`.
 - No migrations, DDL, or seed files are in the repo. The live PostgreSQL schema is the source of truth.
 - `npm test` is a stub (`echo "No tests configured" && exit 1`); no automated test suite exists.
 

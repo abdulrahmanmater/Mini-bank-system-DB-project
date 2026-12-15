@@ -7,18 +7,18 @@ A mini banking backend for internal banking operations, designed around PostgreS
 ## Current Status
 
 - The PostgreSQL schema exists and is the source of truth. It is documented in `docs/DATABASE_SCHEMA.md` (verified 2026-12-13 against PostgreSQL 18.4, database `mini_bank_system`).
-- The backend is a layered Express/TypeScript foundation with one implemented endpoint: `GET /api/health`.
-- Foundation pieces implemented in code: env config, `pg` pool connection lifecycle, app/server bootstrap, base `/api` router, global error handling, not-found handling, Zod validation middleware, auth/authorization middleware, JWT utilities, password hashing utilities, and shared error/status/type definitions.
-- Feature modules (auth/users/accounts/transactions/etc.) are not implemented; corresponding route/controller/service/repository/validator files are mostly empty placeholders.
+- The backend is a layered Express/TypeScript API with implemented endpoints: `GET /api/health`, `POST /api/auth/register/customer`, `POST /api/auth/login`, `GET /api/auth/me`, and `POST /api/auth/logout`. Authentication endpoints and JWT + database-session validation middleware are implemented in code (not runtime-verified against live PostgreSQL); other feature endpoints are not implemented.
+- Foundation pieces implemented in code: env config, `pg` pool connection lifecycle, app/server bootstrap, `/api` router (mounting `/api/auth`), global error handling, not-found handling, Zod validation middleware, auth/authorization middleware, JWT/password/SHA-256 token-hash utilities, and shared error/status/type definitions.
+- Authentication feature modules are implemented; other feature modules (users/accounts/transactions/etc.) remain mostly empty placeholders.
 - `npm test` is a stub and there is no automated test suite.
 
 ## Main Features (documented/intended)
 
 | Area | Documented behavior | Current API status |
 | --- | --- | --- |
-| Customer registration | Customer signs up, then waits for approval (`PENDING`/`APPROVED`/`REJECTED`) | Not implemented |
+| Customer registration | Customer signs up, then waits for approval (`PENDING`/`APPROVED`/`REJECTED`) | Registration implemented in code (`POST /api/auth/register/customer`; creates user+customer atomically, no auto-login); approval workflow not implemented |
 | Employee approval | Employee reviews a customer application | Not implemented |
-| Authentication | User login and protected access (short-lived access token only; no refresh token) | Foundation utilities/middleware only; no auth endpoints |
+| Authentication | User login and protected access (short-lived access token only; no refresh token) | Implemented in code: login, `GET /api/auth/me`, `POST /api/auth/logout`, and JWT + DB-session validation middleware. JWT claims: `id` (BIGINT string), `role`, `sid`; complete JWT SHA-256 hashed into `sessions.session_token_hash`; login atomically creates/replaces the single session; logout independently verifies JWT and is idempotent when the session is absent (not runtime-verified against live PostgreSQL) |
 | Account management | One non-closed bank account per customer; account types SAVINGS/CURRENT | Not implemented |
 | Deposits | Employee deposits cash into a customer account; deposit fee is 0 EGP | Not implemented |
 | Withdrawals | Employee withdraws for a customer; withdrawal fee is 10 EGP | Not implemented |
@@ -27,12 +27,12 @@ A mini banking backend for internal banking operations, designed around PostgreS
 | Double-entry ledger | Each completed financial operation should have a balanced journal entry and journal lines | Not implemented |
 | Fees and limits | Fees and daily limits stored in database tables/reference data | Not implemented |
 | Audit and failures | Audit log and failed-attempt log tables exist | Not implemented |
-| Sessions | Session table exists; one active session row per user (`sessions.user_id` is unique) | Not implemented |
+| Sessions | Session table exists; one active session row per user (`sessions.user_id` is unique) | Implemented in code: login creates/replaces the single session row; protected requests validate matching JWT + DB session (session/user/token hash/expiry/user status/role); logout conditionally deletes the matching unexpired session and returns `200` idempotently when absent; `sessions.last_activity_at` updates not implemented |
 | Health check | API liveness endpoint | Implemented (`GET /api/health`) |
 
 ## Actors
 
-- **Customer**: registers, waits for approval, and can perform customer banking actions once approved (not yet implemented in API).
+- **Customer**: can self-register (`POST /api/auth/register/customer`), log in, view own safe profile (`GET /api/auth/me`), and log out; approval workflow and customer banking actions are not yet implemented in API.
 - **Employee**: reviews customers and performs operational actions such as deposits/withdrawals/reversals (not yet implemented in API).
 - **Admin**: employee with elevated administrative access (exact permission matrix not finalized).
 
@@ -52,7 +52,8 @@ Verified from live PostgreSQL database `mini_bank_system` on 2026-12-13 (read-on
 - Journal balance (total debit = total credit) is not DB-enforced; backend must enforce it.
 - `updated_at` / session/fee/limit timestamp columns have defaults but no automatic update triggers.
 - `.env.example` uses `DB_NAME=mini_bank` while the verified live DB name is `mini_bank_system`.
-- BIGINT identifiers are used in PostgreSQL; the confirmed backend/JWT decision is to represent them as strings, but current code still types JWT `id` as `number` (needs alignment before feature implementation).
+- BIGINT identifiers are used in PostgreSQL; the confirmed backend/JWT decision is to represent them as strings. Implemented in authentication: `TokenPayload` uses `id: string` with `role` and `sid`; the historical JWT `id` as `number` mismatch is resolved.
+- Authentication endpoints and JWT + DB-session validation middleware are implemented in code but not runtime-verified against live PostgreSQL.
 - No automated tests; `npm test` is a stub that exits 1.
 
 ## Technology Stack

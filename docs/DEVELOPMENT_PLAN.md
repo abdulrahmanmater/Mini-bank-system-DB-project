@@ -6,9 +6,9 @@ Track what is actually built, what is missing, and what must be decided before f
 
 ## Current Development Phase
 
-**Phase 0 - Foundation / Pre-feature API setup**
+**Phase 0/1 - Foundation + initial authentication endpoints**
 
-The live PostgreSQL schema is in place and treated as frozen. The backend has a layered Express/TypeScript foundation (config, app/server, middleware, utilities, error handling, route mounting). No business feature endpoints are implemented yet.
+The live PostgreSQL schema is in place and treated as frozen. The backend has a layered Express/TypeScript foundation (config, app/server, middleware, utilities, error handling, route mounting). Customer registration, login, `GET /api/auth/me`, `POST /api/auth/logout`, and JWT + database-session validation middleware are implemented in code (source-verified; not runtime-verified against live PostgreSQL). Other business feature endpoints are not implemented yet.
 
 ## Completed Work (Verified)
 
@@ -24,14 +24,16 @@ The live PostgreSQL schema is in place and treated as frozen. The backend has a 
 | Base router mounted at `/api` | `src/routes/index.ts`, `src/app.ts` |
 | Error/not-found/validation/auth middleware foundation | `src/middlewares/*` |
 | JWT/password utilities | `src/utils/jwt.ts`, `src/utils/password.ts` |
+| Authentication endpoints + JWT + DB-session validation middleware | `src/routes/auth.routes.ts`, `src/controllers/auth.controller.ts`, `src/services/auth.service.ts`, `src/repositories/auth.repository.ts`, `src/validators/auth.validator.ts`, `src/middlewares/auth.middleware.ts`, `src/utils/jwt.ts`, `src/utils/token-hash.ts`; implemented in code (not runtime-verified against live PostgreSQL) |
 | TypeScript build/check passes (last verified during audit) | `npx tsc --noEmit`, `npm run build` |
 | Documentation synchronized to current repo state | `AGENTS.md`, `docs/*` |
 
 ## Current Implementation Status
 
-- Implemented endpoint: `GET /api/health` only.
-- No auth/users/customers/employees/accounts/transactions/ledger/fees/limits/sessions/audit/failed-attempts/beneficiaries/reversals/idempotency endpoints.
-- Feature route/controller/service/repository/validator files are mostly empty placeholders.
+- Implemented endpoints: `GET /api/health`, `POST /api/auth/register/customer`, `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/logout` (authentication endpoints implemented in code; not runtime-verified against live PostgreSQL).
+- Authentication session behavior is implemented in code: login creates/replaces the single DB session with JWT `sid` + SHA-256 token hash; protected requests validate JWT + matching DB session; logout independently verifies JWT and conditionally deletes the matching session (idempotent when already absent). `sessions.last_activity_at` updates are not implemented.
+- No users/customers/employees/accounts/transactions/ledger/fees/limits/audit/failed-attempts/beneficiaries/reversals/idempotency endpoints.
+- Non-authentication feature route/controller/service/repository/validator files are mostly empty placeholders.
 - `npm test` is a stub (`echo "No tests configured" && exit 1`); no automated test suite exists.
 - No migrations/DDL/seed scripts in repo.
 - No lint/format/CI pipeline configured.
@@ -40,10 +42,10 @@ The live PostgreSQL schema is in place and treated as frozen. The backend has a 
 
 | Feature | Status | Notes |
 | --- | --- | --- |
-| Authentication (login/logout/me) | Not implemented | JWT/password middleware/utilities exist; endpoints/session flow not implemented |
-| Session management | Not implemented | `sessions` table exists; one session per user in DB |
-| User + subtype creation | Not implemented | Must be atomic because of deferred DB triggers |
-| Customer registration/approval | Not implemented | DB structures exist |
+| Authentication (registration/login/logout/me) | Implemented in code (not runtime-verified against live PostgreSQL) | Customer registration, login, `GET /api/auth/me`, `POST /api/auth/logout`, and JWT + DB-session validation middleware implemented; no refresh token; no automated tests |
+| Session management | Partially implemented | Login creates/replaces the single `sessions` row with JWT `sid` + SHA-256 token hash; auth middleware validates matching DB session; logout conditionally deletes the matching unexpired session and returns `200` idempotently when absent; `sessions.last_activity_at` updates not implemented |
+| User + subtype creation | Partially implemented | Customer registration atomically creates `users` + `customers`; employee/admin subtype creation not implemented (subtype rows must be created atomically due to deferred DB triggers) |
+| Customer registration/approval | Partially implemented | Customer self-registration implemented in code (`POST /api/auth/register/customer`; ACTIVE user + PENDING customer; no auto-login); employee approval/rejection workflow not implemented |
 | Employee/admin user management | Not implemented | DB structures exist |
 | Bank account create/close/freeze | Not implemented | DB structures exist |
 | Deposits / withdrawals / transfers | Not implemented | Requires DB transactions + accounting rules |
@@ -58,14 +60,15 @@ The live PostgreSQL schema is in place and treated as frozen. The backend has a 
 
 ## Next Recommended Task
 
-1. Resolve the BIGINT ID string representation mismatch in code before implementing auth/users (`TokenPayload.id` is currently numeric).
-2. Finalize minimal API contract for first slice (request/response/error envelope, auth transport confirmation, session behavior).
-3. Implement first vertical slice only: user + subtype creation (atomic), login, session handling, logout/me.
-4. Add feature-specific validation, repository SQL, and service logic per slice; keep layered structure simple.
+1. **Completed:** BIGINT ID string representation alignment — JWT/`TokenPayload` now use string `id` with `role` and `sid`.
+2. Finalize remaining API contract details (request/response/error envelope and versioning); Bearer auth transport and DB-session behavior are implemented/documented.
+3. **Completed in code:** first authentication slice — atomic customer registration (user+customer), login/session creation-or-replacement, JWT + DB-session validation middleware, `GET /api/auth/me`, and `POST /api/auth/logout`. Runtime DB integration verification and automated tests remain pending.
+4. Add feature-specific validation, repository SQL, and service logic for subsequent slices; keep layered structure simple.
 
 ## Known Issues / Gaps
 
-- **BIGINT ID representation mismatch:** confirmed decision is strings for BIGINT IDs in backend/JWT, but current JWT DTO/middleware use `number`.
+- **BIGINT ID representation (resolved):** string representation in JWT/auth code (with `role` and `sid`) is now implemented; the historical numeric-`id` mismatch is recorded in `docs/DECISIONS.md` (D-010).
+- **Authentication runtime-verification gap:** authentication endpoints and JWT + DB-session validation middleware are implemented in code, but no DB-connected runtime integration test has been executed; `npm test` remains a stub.
 - **Schema not reproducible from repo:** no migrations/DDL/seed files.
 - **`.env.example` DB name mismatch:** uses `mini_bank`; verified DB is `mini_bank_system`.
 - **Transaction consistency function inactive:** `validate_transaction_consistency()` exists but is not trigger-attached.
@@ -78,10 +81,12 @@ The live PostgreSQL schema is in place and treated as frozen. The backend has a 
 
 ## Decisions Requiring Confirmation Before Feature Work
 
+Resolved items are retained for historical context; remaining rows still require confirmation.
+
 | Decision | Why |
 | --- | --- |
-| BIGINT ID string implementation alignment | Prevent precision loss and contract mismatch |
-| Auth transport/session model (Bearer header usage + DB session relationship) | Needed for login/session/logout design |
+| BIGINT ID string implementation alignment | Resolved/implemented: JWT/auth code uses string `id` with `role` and `sid`. |
+| Auth transport/session model (Bearer header usage + DB session relationship) | Resolved/implemented: Bearer JWT + matching DB-session validation; login creates/replaces the single session; logout independently verifies JWT and is idempotent when the session is absent (see `docs/API_CONTRACT.md` §2.5). |
 | API response/error contract and versioning | Needed for consistent controllers/middleware |
 | Transaction-shape enforcement location (`validate_transaction_consistency()`) | Affects transfer/reversal safety |
 | Migration/reproducible schema strategy | Needed for setup and testing |

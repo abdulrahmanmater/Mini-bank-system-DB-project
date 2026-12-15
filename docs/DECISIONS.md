@@ -30,7 +30,7 @@ Record important project decisions, their current status, and evidence. A propos
 
 ### D-006: Authentication Token
 - **Decision:** Short-lived Access Token only. No Refresh Token.
-- **Status:** Approved. JWT utility exists; auth endpoints are not implemented.
+- **Status:** Approved and implemented in code (previously recorded as utility-only before authentication endpoints existed). JWT utility issues/verifies short-lived access tokens with claims `id` (BIGINT string), `role`, and `sid`; the complete JWT is SHA-256 hashed and stored in `sessions.session_token_hash`. Authentication endpoints and JWT + DB-session validation middleware exist (source-verified; not runtime-verified against live PostgreSQL; no automated test suite).
 
 ### D-007: Financial Data
 - **Decision:** Use PostgreSQL `NUMERIC(15,2)` for money. Do not use JavaScript floating-point arithmetic for financial calculations.
@@ -47,17 +47,19 @@ Record important project decisions, their current status, and evidence. A propos
 ### D-010: BIGINT Identifier Representation
 - **Decision:** PostgreSQL BIGINT identifiers (including user IDs) are represented as strings in backend code and JWT payloads.
 - **Reason:** Avoid JavaScript number precision loss.
-- **Status:** Approved decision. **Implementation mismatch:** current code still uses `number` for JWT `id` (`src/dtos/jwt.dto.ts`) and related middleware comparisons; align before implementing auth/user features.
+- **Status:** Approved. The earlier implementation mismatch (numeric JWT `id` in `src/dtos/jwt.dto.ts` and related comparisons) is now resolved: `TokenPayload` types `id: string` with `role` and `sid`; JWT signing/verification requires a positive-integer string `id` and a UUID `sid`, and authentication session/user comparisons use strings.
 
 ## 2. Pending / Unresolved Decisions
 
+Resolved entries below are retained for historical context and marked in their Status.
+
 ### P-001: Access Token Transport
 - **Evidence:** Current auth middleware reads `Authorization: Bearer <token>`.
-- **Status:** Bearer header is implemented in foundation code, but not explicitly re-confirmed as the final API contract decision.
+- **Status:** Resolved (approved and implemented): `Authorization: Bearer <access_token>` is the documented auth scheme (`docs/API_CONTRACT.md` §2.5), used by the implemented authentication middleware and logout endpoint (previously recorded as pending re-confirmation).
 
 ### P-002: Session Implementation
-- **Evidence:** `sessions` table exists (one row per user via unique `user_id`); no session code/endpoints exist.
-- **Status:** Pending. Define how JWT and DB sessions relate (if at all) before auth implementation.
+- **Evidence (historical, recorded when this entry was opened):** `sessions` table exists (one row per user via unique `user_id`); no session code/endpoints existed then.
+- **Status:** Resolved and implemented in code: login atomically creates/replaces the user's single `sessions` row (`sid` as UUID session ID, SHA-256 hash of the complete JWT in `sessions.session_token_hash`, `expires_at` derived from JWT `exp`); protected requests validate JWT + matching DB session (session ID/user ID, token hash, expiry, user role/status); logout independently verifies JWT (does not use `auth` middleware), deletes the matching unexpired session when present, and returns `200` idempotently when a valid JWT has no corresponding DB session; mismatched/expired existing session returns `401`. No refresh token. Source-verified code only; not runtime-verified against live PostgreSQL; no automated test suite.
 
 ### P-003: API Response/Error Contract
 - **Evidence:** Health returns `{ success: true, message }`; errors return `{ status, message, errors? }`.
