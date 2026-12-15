@@ -107,18 +107,19 @@ For list endpoints:
 }
 ```
 
-### 2.9 Idempotency (implemented for deposits, withdrawals, and transfers)
+### 2.9 Idempotency (implemented for deposits, withdrawals, transfers, and reversals)
 
-- Header: `Idempotency-Key: <UUID>` (**required** for `POST /api/transactions/deposits`, `/withdrawals`, and `/transfers`; missing or non-UUID returns `400`).
+- Header: `Idempotency-Key: <UUID>` (**required** for `POST /api/transactions/deposits`, `/withdrawals`, `/transfers`, and `/:transaction_id/reversal`; missing or non-UUID returns `400`).
 - DB support: `transactions` partial unique index `uq_transactions_idempotency` on `(initiated_by_user_id, idempotency_key)` where `idempotency_key IS NOT NULL`; concurrent duplicates are recovered from the unique violation (`23505`) and re-checked against the committed original.
-- Same key + same authenticated user + same normalized request: return the original transaction with `200` without repeating the operation (`201` on first execution). For transfers the normalized request (`amount_mode`, canonical `requested_amount`, source/destination, description) is persisted as a fingerprint in the `TRANSFER_COMPLETED` audit `details`, because `transactions` stores only calculated `amount`/`fee_amount`; replay is checked before current fee/limit configuration is resolved, and a missing/malformed fingerprint fails safe with `500`.
+- Same key + same authenticated user + same normalized request: return the original transaction with `200` without repeating the operation (`201` on first execution). For transfers the normalized request (`amount_mode`, canonical `requested_amount`, source/destination, description) is persisted as a fingerprint in the `TRANSFER_COMPLETED` audit `details`, because `transactions` stores only calculated `amount`/`fee_amount`; replay is checked before current fee/limit configuration is resolved, and a missing/malformed fingerprint fails safe with `500`. For reversals the fingerprint (`REVERSAL` type + `reference_transaction_id` + reason stored as `description`) lives on the reversal row itself; it is checked before locking and **again after acquiring the original-transaction row lock**, before an already-reversed original is rejected, so a concurrent same-key retry replays with `200` rather than `409`.
 - Same key + different normalized request: `409 Conflict`.
+- Unique-violation races on `uq_transactions_single_reversal_reference` (a different request reversing the same original) are mapped to `409`, never generic `500`.
 - Failed/rolled-back operations do not consume the key.
 
 ### 2.10 Concurrency / Atomicity (implemented for financial POSTs)
 
 - All balance-affecting operations use a single DB transaction covering locks/validations, balance updates, the transaction record, journal entry + lines, and the audit log; any failure rolls back everything.
-- Lock affected `bank_accounts` rows with `SELECT ... FOR UPDATE` in deterministic order; withdrawals and transfers first lock the relevant `users` row with `FOR SHARE` (withdrawal owner / transfer initiator), transfers lock both accounts in ascending `account_id` order.
+- Lock affected `bank_accounts` rows with `SELECT ... FOR UPDATE` in deterministic order; withdrawals and transfers first lock the relevant `users` row with `FOR SHARE` (withdrawal owner / transfer initiator), transfers lock both accounts in ascending `account_id` order. Reversals lock the original `transactions` row (`FOR UPDATE`) first, then affected owner `users` rows (`FOR SHARE`, ascending `user_id`), then affected bank accounts (`FOR UPDATE`, ascending `account_id`), and flip the original status with a conditional `COMPLETED → REVERSED` update requiring exactly one affected row.
 - Recalculate/validate available balance and configured limits after locking (the transfer daily-limit window derives its Africa/Cairo boundaries from `statement_timestamp()` of the limit query).
 - Insert transaction + journal entry + journal lines + balance updates atomically; journal debits must equal credits (validated in the backend before insertion).
 
@@ -1317,27 +1318,99 @@ No response variant exposes `idempotency_key`, `amount_mode`, `requested_amount`
 
 ---
 
+## C-17 POST /api/transactions/:transaction_id/reversal
+
+### A. Endpoint Information
+
+- **Method/URL:** `POST /api/transactions/:transaction_id/reversal`
+- **Description:** Reverse a completed deposit, withdrawal, or transfer in full, exactly once, by creating a separate `REVERSAL` transaction with a mirrored journal entry. No maker-checker workflow in V1.
+- **Auth:** Yes.
+- **Authorization:** EMPLOYEE only (ADMIN/CUSTOMER forbidden). The employee who processed the original may reverse it.
+- **Status:** Implemented in code (not runtime-verified against live PostgreSQL).
+- **Status codes:** 201 (new reversal), 200 (idempotent replay), 400, 401, 403, 404, 409, 500.
+
+### B. Request
+
+Headers: `Authorization: Bearer <token>`, `Idempotency-Key: <uuid>` (**required**).
+
+Path: `transaction_id` (positive PostgreSQL BIGINT string; malformed/overflowing values return `400`).
+
+Body (strict; extra fields rejected with `400`; no amount, account IDs, employee IDs, or fee values are accepted):
+
+| Field | Type | Required | Validation / Notes |
+|---|---|---:|---|
+| `reason` | string | yes | Trimmed, non-empty, 1–255 chars after trim. Stored as the reversal transaction `description` and in audit `details`. |
+
+Example:
+
+```json
+{ "reason": "Duplicate deposit corrected for customer" }
+```
+
+### C. Successful Response (201 new / 200 replay)
+
+```json
+{
+  "status": "success",
+  "data": {
+    "transaction": {
+      "transaction_id": "950",
+      "transaction_type": "REVERSAL",
+      "status": "COMPLETED",
+      "source_account_id": "77",
+      "destination_account_id": "55",
+      "initiated_by_user_id": "10",
+      "processed_by_employee_id": "10",
+      "amount": "500.00",
+      "fee_amount": "10.00",
+      "total_amount": "510.00",
+      "reference_transaction_id": "902",
+      "idempotency_key": "3f2504e0-4f89-11d3-9a0c-0305e82c3301",
+      "description": "Customer transfer reversed in error",
+      "created_at": "2026-12-15T12:00:00.000Z",
+      "completed_at": "2026-12-15T12:00:00.000Z"
+    }
+  }
+}
+```
+
+**Reversal field semantics (special case — ordinary transactions are unchanged):**
+
+- `transaction_type` is always `REVERSAL`; `status` is `COMPLETED` with non-null `completed_at`; `reference_transaction_id` is the original transaction; source/destination are the original's swapped (deposit reversal: source = original destination, destination `null`; withdrawal reversal: source `null`, destination = original source; transfer reversal: recipient → sender). `initiated_by_user_id` and `processed_by_employee_id` are the acting employee (resolved via `employees.user_id`).
+- `amount` copies the original transaction's stored `amount` (for transfers: the recipient principal, regardless of the original amount mode). `fee_amount` copies the original transaction's stored `fee_amount`, i.e. the original fee **being refunded** — it is not a new charge. The configured `REVERSAL` fee must be `0.00` (enforced in code; no additional fee is ever added) and current withdrawal/transfer fee configuration is never used to calculate the refund.
+- `total_amount` remains the calculated `amount + fee_amount`. For deposit reversals it is the amount debited from the account; for withdrawal reversals the total credited back (cash + refunded fee); for transfer reversals the total credited to the original sender (principal + refunded fee) — note this exceeds the amount debited from the original recipient (principal) by the refunded fee, which comes from fee-revenue ledger, not from the recipient.
+- Replaying the same `Idempotency-Key` with the same original id and same normalized reason returns the original reversal transaction with `200`; the same key with a different original/reason returns `409` (see §2.9 exactly-once/concurrent-retry handling).
+
+### D. Errors
+
+- 400 invalid path id, missing/blank/over-255 `reason`, extra fields, missing/malformed `Idempotency-Key`.
+- 401 missing/invalid/expired JWT or DB session.
+- 403 role forbidden (ADMIN/CUSTOMER), suspended actor, or employee profile not found.
+- 404 original transaction not found (`"Transaction not found"`).
+- 409 business/state conflicts: original is not `COMPLETED` (`PENDING`/`FAILED`), original already reversed (different key), original is itself a `REVERSAL`, idempotency-key payload conflict, insufficient debit-side balance (deposit/transfer reversal), any affected account not `ACTIVE`, affected owner not `ACTIVE` user or not `APPROVED` customer, resulting credit balance exceeds `NUMERIC(15,2)` maximum, configured `REVERSAL` fee is non-zero.
+- 500 missing/invalid reference configuration (REVERSAL type/fee row, ledger accounts) or unexpected errors. Expected uniqueness races (`uq_transactions_idempotency`, `uq_transactions_single_reversal_reference`) are mapped to `200` replay or `409` and never surface as generic `500`.
+
+### E. Business Rules
+
+- Only `COMPLETED` DEPOSIT/WITHDRAWAL/TRANSFER originals; full reversal only; at most one reversal per original (DB partial unique index backstop); a `REVERSAL` cannot be reversed; no time limit; later transactions do not block reversal except through current balance sufficiency (§2.10 lock order; original row `FOR UPDATE`, owners `FOR SHARE` ascending, accounts `FOR UPDATE` ascending; statuses/approvals/balances re-checked under lock; conditional original flip requires exactly one row).
+- Mirrored journals (zero-fee lines omitted): deposit reversal Dr `2000`[original destination] / Cr `1000`; withdrawal reversal Dr `1000` + Dr `4100` (original fee) / Cr `2000`[original source] total; transfer reversal Dr `2000`[original recipient] principal + Dr `4000` (original fee) / Cr `2000`[original sender] principal+fee. Transfer reversal requires the original recipient to still hold the principal; the original sender receives principal + original fee.
+- Original financial fields, `completed_at`, and original journal entry are unchanged — only original `status` becomes `REVERSED`. Reversal does not consume transfer daily limits; a reversed transfer is excluded from the COMPLETED-only daily-limit sum thereafter.
+
+### F. Database Impact
+
+- Reads/locks: `employees` (actor), `transaction_types`/`fees` (REVERSAL), `ledger_accounts`, original `transactions` row (`FOR UPDATE`), `users` owners (`FOR SHARE`), `bank_accounts` (`FOR UPDATE`), `customers` approval.
+- Inserts: reversal `transactions` row, `journal_entries` + `journal_entry_lines`, one `audit_logs` row (`TRANSACTION_REVERSED`, `entity_type=TRANSACTIONS`, entity = reversal id, details include original id/type, reason, refunded fee, resulting balances, idempotency key). Updates: affected `bank_accounts.balance`, original `transactions.status` → `REVERSED`.
+- Transaction: **required** — all of the above commit or roll back together; failed `404`/`409` paths write no financial or audit records. Reads via C-15/C-16 are unchanged and never expose journal/audit/idempotency data beyond the existing serialized fields.
+
+---
+
 ## 4. Proposed Contracts for Selected Additional Endpoints (summary)
 
-### A-01 POST /api/transactions/:transaction_id/reversal (Planned, P2)
+### A-01 POST /api/transactions/:transaction_id/reversal (Implemented in code — see C-17)
 
-- **Auth:** EMPLOYEE/ADMIN (TBD). `Idempotency-Key` recommended (PROPOSED).
-- **Body:** `{ "reason": "string" }` (PROPOSED). `reason` is required by approved decision; validation constraints TBD.
-- **Rules (approved):**
-  - Only a successfully completed transaction (`COMPLETED`) can be reversed.
-  - Reversal creates a separate transaction of type `REVERSAL`.
-  - The reversal transaction references the original transaction through `reference_transaction_id`.
-  - A separate reversing journal entry is created. The original journal entry is never modified or deleted.
-  - The original transaction's financial fields remain unchanged.
-  - After the reversal succeeds, the original transaction's status changes from `COMPLETED` to `REVERSED`.
-  - The new reversal transaction has its own status, normally `COMPLETED` after successful execution.
-  - Balance restoration, reversal transaction creation, reversal journal entry creation, and the original transaction status update must happen atomically in one database transaction.
-  - If any step fails, the entire operation must roll back.
-  - Prevent duplicate reversal of the same original transaction, consistent with existing DB uniqueness constraint.
-- **Important wording distinction:** the original transaction is not entirely unchanged: its status changes. Its financial data and original journal entry remain unchanged.
-- **DB support:** `reference_transaction_id` FK to `transactions.transaction_id`; partial unique index `uq_transactions_single_reversal_reference` prevents more than one reversal referencing the same original.
-- **DB impact:** reads original `transactions` + accounts (lock) + types/fees/ledger; inserts reversal transaction + journal entry + journal lines; updates account balances as needed; updates original transaction status to `REVERSED` (approved) as part of the same DB transaction; audit/failed-attempt logging PROPOSED.
-- **Errors:** 400/401/403/404/409 (not completed/already reversed/invalid state).
+- Full contract in C-17 above (EMPLOYEE only; mandatory `reason`; required `Idempotency-Key`; `201`/`200` semantics; all error cases). Implemented in code; not runtime-verified against live PostgreSQL.
+- **Rules (approved and implemented):** only `COMPLETED` DEPOSIT/WITHDRAWAL/TRANSFER; full reversal only, at most once, never a `REVERSAL`; separate `REVERSAL` transaction referencing the original with swapped accounts and copied original `amount`/`fee_amount` (fee being refunded; configured REVERSAL fee must be 0, no new charge); separate mirrored journal entry (original fee refunded, zero-fee lines omitted); original financial fields/journal/`completed_at` unchanged, only original status → `REVERSED`; balances, reversal records, journal, status flip, and `TRANSACTION_REVERSED` audit are atomic under ordered row locks with idempotency re-check after the original-row lock and explicit unique-violation recovery.
+- **DB support (existing schema, no changes):** `reference_transaction_id` FK; partial unique indexes `uq_transactions_single_reversal_reference` and `uq_transactions_idempotency`.
 
 ### A-02 GET /api/accounts/:account_id/transactions (Planned)
 
@@ -1438,8 +1511,8 @@ No response variant exposes `idempotency_key`, `amount_mode`, `requested_amount`
 - `transactions.total_amount` does not exist in DB; if returned by API it is a calculated field (`amount + fee_amount` for normal debit/credit semantics as documented per endpoint).
 - `validate_transaction_consistency()` exists in DB but is not trigger-attached; backend must enforce equivalent transaction-shape rules.
 - Failed login-attempt logging is deferred. Financial-operation failure logging through `failed_attempts` is not yet implemented unless current source code proves otherwise. Do not describe proposed logging as existing implemented behavior.
-- Audit logging is implemented for successful `PATCH /api/customers/:customer_id/approval` (`CUSTOMER_APPROVED`/`CUSTOMER_REJECTED`, `CUSTOMERS`), `POST /api/accounts` (`ACCOUNT_OPENED`, `BANK_ACCOUNTS`), and `PATCH /api/accounts/:account_id/status` (`ACCOUNT_FROZEN`/`ACCOUNT_ACTIVATED`/`ACCOUNT_CLOSED`, `BANK_ACCOUNTS`), inserted atomically with each primary write. Failed `404`/`409` paths and other operations write no audit logs yet, and no audit-log read endpoint is implemented (`A-08` remains Planned).
-- Future financial operations (deposits, withdrawals, transfers, reversals) must lock affected `bank_accounts` rows (`SELECT ... FOR UPDATE`) and verify `status = 'ACTIVE'` inside the transaction to prevent race conditions with concurrent status updates or closures.
-- Reversal (approved): only COMPLETED transactions can be reversed; reversal creates a separate `REVERSAL` transaction referencing the original (`reference_transaction_id`) with its own reversing journal entry; original financial fields and original journal entry remain unchanged; after successful reversal the original transaction status changes from `COMPLETED` to `REVERSED`; reversal transaction has its own status (normally `COMPLETED` on success); balance restoration + reversal records + original status update are atomic in one DB transaction; duplicate reversals prevented.
-- Daily transfer limit (50,000.00 EGP) basis is UNDECIDED (recipient amount vs sender total debit vs other definition).
+- Audit logging is implemented for successful `PATCH /api/customers/:customer_id/approval` (`CUSTOMER_APPROVED`/`CUSTOMER_REJECTED`, `CUSTOMERS`), `POST /api/accounts` (`ACCOUNT_OPENED`, `BANK_ACCOUNTS`), `PATCH /api/accounts/:account_id/status` (`ACCOUNT_FROZEN`/`ACCOUNT_ACTIVATED`/`ACCOUNT_CLOSED`, `BANK_ACCOUNTS`), completed deposits/withdrawals/transfers (`DEPOSIT_COMPLETED`/`WITHDRAWAL_COMPLETED`/`TRANSFER_COMPLETED`, `TRANSACTIONS`), and completed reversals (`TRANSACTION_REVERSED`, `TRANSACTIONS`), inserted atomically with each primary write. Failed `404`/`409` paths write no audit logs, other operations write no audit logs yet, and no audit-log read endpoint is implemented (`A-08` remains Planned).
+- Financial operations (deposits, withdrawals, transfers, reversals) lock affected `bank_accounts` rows (`SELECT ... FOR UPDATE`) and verify `status = 'ACTIVE'` inside the transaction to prevent race conditions with concurrent status updates or closures; reversals additionally lock the original transaction row and affected owner users (see §2.10 and C-17).
+- Reversal (implemented in code, C-17): EMPLOYEE-only full reversal, at most once, of COMPLETED DEPOSIT/WITHDRAWAL/TRANSFER (never a REVERSAL); separate `REVERSAL` transaction referencing the original (`reference_transaction_id`) with swapped accounts, copied original `amount`/`fee_amount` (fee refunded; configured REVERSAL fee must be 0), its own mirrored journal entry (original fee refunded, zero-fee lines omitted), original financial fields/journal/`completed_at` unchanged with only status → `REVERSED`, all atomic with ordered locks and explicit idempotency/unique-violation recovery.
+- Daily transfer limit (50,000.00 EGP) basis is implemented in code: the sender's total debit (`amount + fee_amount`) of `COMPLETED` transfers for the Africa/Cairo day (see C-14); a reversed transfer therefore stops counting once `REVERSED`, and reversals themselves are not limit-checked.
 - `sessions.last_activity_at`, `users.updated_at`, and audit/failed-attempt writes have no automatic DB trigger behavior; service logic must define writes where approved (customer approval audit insertion is explicit in repository code).

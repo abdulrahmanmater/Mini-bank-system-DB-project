@@ -4,11 +4,13 @@ import { NotFoundError } from "../errors/not-found-error";
 import { findBankAccountById } from "../repositories/accounts.repository";
 import {
   createDepositTransaction,
+  createReversalTransaction,
   createTransferTransaction,
   createWithdrawalTransaction,
   findTransactionById,
   listTransactions as listTransactionsInRepository,
   type CashTransactionResult,
+  type ReversalTransactionResult,
   type TransactionDetailsRecord,
   type TransactionListItem,
   type TransferTransactionResult,
@@ -140,6 +142,39 @@ export const createTransfer = async (
     description: normalizeDescription(input.description),
     idempotencyKey: assertValidIdempotencyKey(input.idempotencyKey),
     customerUserId: input.customerUserId,
+  });
+};
+
+export interface CreateReversalInput {
+  originalTransactionId: string;
+  reason: string;
+  idempotencyKey: string;
+  employeeUserId: string;
+}
+
+const normalizeReason = (value: string): string => {
+  const trimmed = value.trim();
+
+  if (trimmed.length === 0 || trimmed.length > 255) {
+    throw new BadRequestError("Validation failed", [
+      {
+        field: "body.reason",
+        message: "Reason must be between 1 and 255 characters",
+      },
+    ]);
+  }
+
+  return trimmed;
+};
+
+export const createReversal = async (
+  input: CreateReversalInput,
+): Promise<ReversalTransactionResult> => {
+  return createReversalTransaction({
+    originalTransactionId: input.originalTransactionId,
+    reason: normalizeReason(input.reason),
+    idempotencyKey: assertValidIdempotencyKey(input.idempotencyKey),
+    employeeUserId: input.employeeUserId,
   });
 };
 

@@ -125,14 +125,17 @@ Whether a saved beneficiary is mandatory for a transfer is not yet decided.
 
 ## 9. Reversals
 
-- A completed transaction may be reversed by an authorized employee.
-- A reason must be provided.
-- The original financial record must not be modified to erase its accounting history.
-- The reversal must be recorded as a separate transaction linked to the original transaction.
-- The same original transaction must not be reversed more than once.
-- The reversal fee is 0 EGP.
+Approved and implemented rules (`POST /api/transactions/:transaction_id/reversal`, source-verified; not runtime-verified against live PostgreSQL):
 
-The exact permission matrix and reversal eligibility rules must be finalized before implementation.
+- **Permissions:** Only an authenticated `EMPLOYEE` may reverse; `ADMIN` and `CUSTOMER` are forbidden (`403`). There is no maker-checker/second-approval workflow in V1, and the employee who processed the original transaction may reverse it.
+- **Eligibility:** Only `COMPLETED` `DEPOSIT`, `WITHDRAWAL`, and `TRANSFER` transactions may be reversed, in full, at most once. A `REVERSAL` transaction can never itself be reversed; `PENDING`/`FAILED`/`REVERSED` originals return `409`. No client-supplied amount, account IDs, employee IDs, or fees are accepted; amounts are copied from the stored original transaction. There is no time limit; later transactions do not automatically block a reversal — current balance sufficiency on the debit side determines eligibility (deposit reversal and transfer-reversal recipient must still hold the principal).
+- **Accounts and owners:** Every affected bank account must be `ACTIVE`, and every affected owner must be an `ACTIVE` user with an `APPROVED` customer profile, re-checked under row locks inside the transaction (`409` otherwise).
+- **Reason:** Mandatory, trimmed, non-empty, at most 255 characters. Stored in the reversal transaction's `description` and in the audit log `details`.
+- **Accounting:** The reversal is a separate `REVERSAL` transaction (`status = COMPLETED`) referencing the original via `reference_transaction_id`, with source/destination swapped, `amount`/`fee_amount` copied from the original, the acting employee as both initiator and processor, and a **new mirrored journal entry** (exact debit/credit mirror of the original; zero-fee lines omitted). Original financial fields and the original journal entry are unchanged; only the original `status` changes to `REVERSED`. The original fee is **fully refunded** through the mirror (fee-revenue ledger debited back), so a reversed transfer credits the original sender principal + original fee and a reversed withdrawal credits cash + original fee. The reversal row's `fee_amount` therefore stores the original fee being refunded — it is not a new charge — and the configured `REVERSAL` fee must remain `0` EGP, enforced in code. Current withdrawal/transfer fee configuration is never used to calculate a refund.
+- **Limits:** A reversal does not consume transfer daily limits; once reversed, the original transfer no longer counts in the existing `COMPLETED`-only daily-limit calculation.
+- **Atomicity, idempotency, audit:** Balance updates, the reversal transaction, its journal entry/lines, the conditional original-status update, and one `TRANSACTION_REVERSED` audit row (`entity_type = TRANSACTIONS`) commit or roll back together under one DB transaction with ordered row locks. A required UUID `Idempotency-Key` makes identical retries return the original reversal (`200`); reuse with a different request returns `409`. Failed operations create no financial records and no audit entries.
+
+The previous placeholder statements (exact permission matrix and eligibility to be finalized) are resolved by the rules above.
 
 ## 10. Fees and Limits
 
@@ -165,7 +168,7 @@ The backend is responsible for enforcing journal balance because the current dat
 
 - Concurrent operations must not cause negative balances.
 - Use appropriate database transactions and row locking.
-- Future financial operations (deposits, withdrawals, transfers, reversals) must lock affected `bank_accounts` rows with `SELECT ... FOR UPDATE` and verify `status = 'ACTIVE'` inside the transaction to avoid race conditions with concurrent status changes or account closures.
+- Future financial operations (deposits, withdrawals, transfers, reversals) must lock affected `bank_accounts` rows with `SELECT ... FOR UPDATE` and verify `status = 'ACTIVE'` inside the transaction to avoid race conditions with concurrent status changes or account closures. Reversals additionally lock the original `transactions` row (`FOR UPDATE`) and affected owner `users` rows (`FOR SHARE`, ascending `user_id`), lock bank accounts in ascending `account_id` order, re-check idempotency after acquiring the original-row lock, and flip the original status with a conditional `COMPLETED → REVERSED` update.
 - Idempotency keys must prevent duplicate execution of supported requests.
 - A failed request must not leave partial financial changes.
 
@@ -175,8 +178,7 @@ Do not invent answers for these questions:
 
 - Are beneficiaries mandatory for transfers?
 - What is the exact ADMIN permission matrix?
-- What should happen when a user is SUSPENDED?
-- What are the exact eligibility rules for reversals?
-- Which operations require employee approval or processing?
+- Suspension behavior for account owners during reversals is defined in §9 (affected owners must be `ACTIVE`); a general suspension workflow/permissions remains undecided.
+- Which other operations require employee approval or processing remains to be finalized (reversals require none beyond the acting employee; see §9).
 
 Resolve these decisions before implementing affected features.

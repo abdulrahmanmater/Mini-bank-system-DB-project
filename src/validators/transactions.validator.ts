@@ -167,3 +167,30 @@ export const getTransactionSchema = z.object({
 export type GetTransactionParams = z.infer<
   typeof getTransactionSchema
 >["params"];
+
+const reasonSchema = z
+  .string()
+  .transform((value) => value.trim())
+  .refine(
+    (value) => value.length >= 1 && value.length <= 255,
+    "Reason must be between 1 and 255 characters",
+  );
+
+export const reverseTransactionSchema = z.object({
+  body: z
+    .object({
+      reason: reasonSchema,
+    })
+    .strict(),
+  params: z.object({
+    transaction_id: positiveBigIntSchema("Invalid transaction ID"),
+  }),
+  query: z.object({}).optional(),
+});
+
+export type ReverseTransactionBody = z.infer<
+  typeof reverseTransactionSchema
+>["body"];
+export type ReverseTransactionParams = z.infer<
+  typeof reverseTransactionSchema
+>["params"];

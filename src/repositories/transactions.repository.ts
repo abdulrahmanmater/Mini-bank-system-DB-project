@@ -14,7 +14,7 @@ import {
 import type { TransferAmountMode } from "../validators/transactions.validator";
 
 type CashTransactionKind = "DEPOSIT" | "WITHDRAWAL";
-type TransactionKind = CashTransactionKind | "TRANSFER";
+type TransactionKind = CashTransactionKind | "TRANSFER" | "REVERSAL";
 
 const BANK_CASH_LEDGER_CODE = "1000";
 const CUSTOMER_DEPOSITS_LEDGER_CODE = "2000";
@@ -74,6 +74,18 @@ export interface TransferTransactionResult {
   replayed: boolean;
 }
 
+export interface ReversalTransactionRepositoryInput {
+  originalTransactionId: string;
+  reason: string;
+  idempotencyKey: string;
+  employeeUserId: string;
+}
+
+export interface ReversalTransactionResult {
+  transaction: TransactionRecord;
+  replayed: boolean;
+}
+
 interface TransferFingerprint {
   amount_mode: TransferAmountMode;
   requested_amount: string;
@@ -124,6 +136,10 @@ interface TransactionRow {
   description: string | null;
   created_at: Date;
   completed_at: Date | null;
+}
+
+interface OriginalTransactionRow extends TransactionRow {
+  transaction_type_name: string;
 }
 
 interface LockedBankAccountRow {
@@ -1674,6 +1690,716 @@ export const createTransferTransaction = async (
   input: TransferTransactionRepositoryInput,
 ): Promise<TransferTransactionResult> => {
   return executeTransferTransactionWithRecovery(input);
+};
+
+type OriginalTransactionKind = "DEPOSIT" | "WITHDRAWAL" | "TRANSFER";
+
+const isSameReversalRequest = (
+  existing: TransactionRow,
+  reversalTransactionTypeId: string,
+  input: ReversalTransactionRepositoryInput,
+): boolean => {
+  return (
+    existing.transaction_type_id === reversalTransactionTypeId &&
+    existing.reference_transaction_id === input.originalTransactionId &&
+    (existing.description ?? null) === input.reason
+  );
+};
+
+const executeReversalTransaction = async (
+  input: ReversalTransactionRepositoryInput,
+): Promise<ReversalTransactionResult> => {
+  const client = await pool.connect();
+
+  try {
+    await client.query("BEGIN");
+
+    const employeeId = await findEmployeeIdOrThrow(client, input.employeeUserId);
+
+    const reversalTransactionType = await resolveTransactionType(
+      client,
+      "REVERSAL",
+    );
+
+    const existingResult = await client.query<TransactionRow>(
+      EXISTING_TRANSACTION_SQL,
+      [input.employeeUserId, input.idempotencyKey],
+    );
+
+    const existingTransaction = existingResult.rows[0];
+    if (existingTransaction) {
+      if (
+        !isSameReversalRequest(
+          existingTransaction,
+          reversalTransactionType.transaction_type_id,
+          input,
+        )
+      ) {
+        throw new ConflictError(IDEMPOTENCY_CONFLICT_MESSAGE);
+      }
+
+      await client.query("COMMIT");
+
+      return {
+        transaction: mapTransactionRow(existingTransaction, "REVERSAL"),
+        replayed: true,
+      };
+    }
+
+    const originalResult = await client.query<OriginalTransactionRow>(
+      `
+        SELECT
+          t.transaction_id::text AS transaction_id,
+          t.transaction_type_id::text AS transaction_type_id,
+          t.source_account_id::text AS source_account_id,
+          t.destination_account_id::text AS destination_account_id,
+          t.initiated_by_user_id::text AS initiated_by_user_id,
+          t.processed_by_employee_id::text AS processed_by_employee_id,
+          t.amount::text AS amount,
+          t.fee_amount::text AS fee_amount,
+          t.status,
+          t.reference_transaction_id::text AS reference_transaction_id,
+          t.idempotency_key::text AS idempotency_key,
+          t.description,
+          t.created_at,
+          t.completed_at,
+          tt.name AS transaction_type_name
+        FROM transactions AS t
+        INNER JOIN transaction_types AS tt
+          ON tt.transaction_type_id = t.transaction_type_id
+        WHERE t.transaction_id = $1::bigint
+        FOR UPDATE OF t
+        LIMIT 1
+      `,
+      [input.originalTransactionId],
+    );
+
+    const originalTransaction = originalResult.rows[0];
+    if (!originalTransaction) {
+      throw new NotFoundError("Transaction not found");
+    }
+
+    const existingAfterLockResult = await client.query<TransactionRow>(
+      EXISTING_TRANSACTION_SQL,
+      [input.employeeUserId, input.idempotencyKey],
+    );
+
+    const existingAfterLock = existingAfterLockResult.rows[0];
+    if (existingAfterLock) {
+      if (
+        !isSameReversalRequest(
+          existingAfterLock,
+          reversalTransactionType.transaction_type_id,
+          input,
+        )
+      ) {
+        throw new ConflictError(IDEMPOTENCY_CONFLICT_MESSAGE);
+      }
+
+      await client.query("COMMIT");
+
+      return {
+        transaction: mapTransactionRow(existingAfterLock, "REVERSAL"),
+        replayed: true,
+      };
+    }
+
+    if (originalTransaction.transaction_type_name === "REVERSAL") {
+      throw new ConflictError("A reversal transaction cannot be reversed");
+    }
+
+    if (
+      originalTransaction.transaction_type_name !== "DEPOSIT" &&
+      originalTransaction.transaction_type_name !== "WITHDRAWAL" &&
+      originalTransaction.transaction_type_name !== "TRANSFER"
+    ) {
+      throw new InternalServerError("Original transaction type is not supported");
+    }
+
+    if (originalTransaction.status !== "COMPLETED") {
+      if (originalTransaction.status === "REVERSED") {
+        throw new ConflictError("Transaction has already been reversed");
+      }
+
+      throw new ConflictError("Only completed transactions can be reversed");
+    }
+
+    const originalKind =
+      originalTransaction.transaction_type_name as OriginalTransactionKind;
+    const amountMinor = parseDbMoneyToMinor(originalTransaction.amount);
+    const feeMinor = parseDbMoneyToMinor(originalTransaction.fee_amount);
+
+    if (amountMinor <= 0n || feeMinor < 0n) {
+      throw new InternalServerError("Invalid monetary value stored in database");
+    }
+
+    const reversalFeeMinor = await resolveFeeMinor(
+      client,
+      reversalTransactionType.transaction_type_id,
+      "REVERSAL",
+    );
+
+    if (reversalFeeMinor !== 0n) {
+      throw new ConflictError("Reversal fee must be zero");
+    }
+
+    let debitAccountId: string | null;
+    let creditAccountId: string | null;
+
+    if (originalKind === "DEPOSIT") {
+      if (!originalTransaction.destination_account_id) {
+        throw new InternalServerError(
+          "Original transaction accounts are inconsistent",
+        );
+      }
+
+      debitAccountId = originalTransaction.destination_account_id;
+      creditAccountId = null;
+    } else if (originalKind === "WITHDRAWAL") {
+      if (!originalTransaction.source_account_id) {
+        throw new InternalServerError(
+          "Original transaction accounts are inconsistent",
+        );
+      }
+
+      debitAccountId = null;
+      creditAccountId = originalTransaction.source_account_id;
+    } else {
+      if (
+        !originalTransaction.source_account_id ||
+        !originalTransaction.destination_account_id
+      ) {
+        throw new InternalServerError(
+          "Original transaction accounts are inconsistent",
+        );
+      }
+
+      debitAccountId = originalTransaction.destination_account_id;
+      creditAccountId = originalTransaction.source_account_id;
+    }
+
+    const affectedAccountIds = [
+      ...new Set(
+        [debitAccountId, creditAccountId].filter(
+          (accountId): accountId is string => accountId !== null,
+        ),
+      ),
+    ];
+
+    const requiredLedgerCodes =
+      originalKind === "DEPOSIT"
+        ? [BANK_CASH_LEDGER_CODE, CUSTOMER_DEPOSITS_LEDGER_CODE]
+        : originalKind === "WITHDRAWAL"
+          ? feeMinor > 0n
+            ? [
+                BANK_CASH_LEDGER_CODE,
+                CUSTOMER_DEPOSITS_LEDGER_CODE,
+                WITHDRAWAL_FEE_REVENUE_LEDGER_CODE,
+              ]
+            : [BANK_CASH_LEDGER_CODE, CUSTOMER_DEPOSITS_LEDGER_CODE]
+          : feeMinor > 0n
+            ? [CUSTOMER_DEPOSITS_LEDGER_CODE, TRANSFER_FEE_REVENUE_LEDGER_CODE]
+            : [CUSTOMER_DEPOSITS_LEDGER_CODE];
+
+    const ledgerAccountIds = await resolveLedgerAccountIds(
+      client,
+      requiredLedgerCodes,
+    );
+
+    const bankCashLedgerAccountId = ledgerAccountIds.get(
+      BANK_CASH_LEDGER_CODE,
+    );
+    const customerDepositsLedgerAccountId = ledgerAccountIds.get(
+      CUSTOMER_DEPOSITS_LEDGER_CODE,
+    )!;
+
+    const ownerIds = new Set<string>();
+
+    for (const accountId of affectedAccountIds) {
+      const ownerResult = await client.query<AccountOwnerRow>(
+        `
+          SELECT customer_id::text AS customer_id
+          FROM bank_accounts
+          WHERE account_id = $1::bigint
+          LIMIT 1
+        `,
+        [accountId],
+      );
+
+      const accountOwner = ownerResult.rows[0];
+      if (!accountOwner) {
+        throw new NotFoundError("Bank account not found");
+      }
+
+      ownerIds.add(accountOwner.customer_id);
+    }
+
+    const sortedOwnerIds = [...ownerIds].sort((left, right) =>
+      BigInt(left) < BigInt(right) ? -1 : BigInt(left) > BigInt(right) ? 1 : 0,
+    );
+
+    const lockedUsers = new Map<string, LockedUserRow>();
+
+    for (const ownerId of sortedOwnerIds) {
+      const userResult = await client.query<LockedUserRow>(
+        `
+          SELECT
+            user_id::text AS user_id,
+            status
+          FROM users
+          WHERE user_id = $1::bigint
+          FOR SHARE
+        `,
+        [ownerId],
+      );
+
+      const lockedUser = userResult.rows[0];
+      if (!lockedUser) {
+        throw new InternalServerError("Account owner not found");
+      }
+
+      lockedUsers.set(ownerId, lockedUser);
+    }
+
+    const sortedAccountIds = [...affectedAccountIds].sort((left, right) =>
+      BigInt(left) < BigInt(right) ? -1 : BigInt(left) > BigInt(right) ? 1 : 0,
+    );
+
+    const lockedAccounts = new Map<string, LockedBankAccountRow>();
+
+    for (const accountId of sortedAccountIds) {
+      const accountResult = await client.query<LockedBankAccountRow>(
+        `
+          SELECT
+            account_id::text AS account_id,
+            customer_id::text AS customer_id,
+            balance::text AS balance,
+            status
+          FROM bank_accounts
+          WHERE account_id = $1::bigint
+          FOR UPDATE
+        `,
+        [accountId],
+      );
+
+      const bankAccount = accountResult.rows[0];
+      if (!bankAccount) {
+        throw new NotFoundError("Bank account not found");
+      }
+
+      lockedAccounts.set(accountId, bankAccount);
+    }
+
+    for (const bankAccount of lockedAccounts.values()) {
+      if (bankAccount.status !== "ACTIVE") {
+        throw new ConflictError("Bank account is not active");
+      }
+    }
+
+    for (const ownerId of sortedOwnerIds) {
+      const lockedUser = lockedUsers.get(ownerId)!;
+
+      if (lockedUser.status !== "ACTIVE") {
+        throw new ConflictError("Account owner is not active");
+      }
+
+      const customerResult = await client.query<{
+        approval_status: "PENDING" | "APPROVED" | "REJECTED";
+      }>(
+        `
+          SELECT approval_status
+          FROM customers
+          WHERE user_id = $1::bigint
+          LIMIT 1
+        `,
+        [ownerId],
+      );
+
+      const customer = customerResult.rows[0];
+      if (!customer) {
+        throw new InternalServerError("Customer not found for bank account");
+      }
+
+      if (customer.approval_status !== "APPROVED") {
+        throw new ConflictError("Customer is not approved");
+      }
+    }
+
+    const totalMinor = amountMinor + feeMinor;
+    const resultingBalances = new Map<string, bigint>();
+
+    if (debitAccountId) {
+      const debitAccount = lockedAccounts.get(debitAccountId)!;
+      const debitBalanceMinor = parseDbMoneyToMinor(debitAccount.balance);
+
+      if (debitBalanceMinor < amountMinor) {
+        throw new ConflictError("Insufficient balance");
+      }
+
+      resultingBalances.set(debitAccountId, debitBalanceMinor - amountMinor);
+    }
+
+    if (creditAccountId) {
+      const creditAccount = lockedAccounts.get(creditAccountId)!;
+      const creditBalanceMinor = parseDbMoneyToMinor(creditAccount.balance);
+      const resultingBalanceMinor = creditBalanceMinor + totalMinor;
+
+      if (resultingBalanceMinor > MAX_MINOR_UNITS) {
+        throw new ConflictError(
+          "Resulting balance exceeds the maximum allowed amount",
+        );
+      }
+
+      resultingBalances.set(creditAccountId, resultingBalanceMinor);
+    }
+
+    let journalLines: JournalLineInput[];
+
+    if (originalKind === "DEPOSIT") {
+      journalLines = [
+        {
+          ledgerAccountId: customerDepositsLedgerAccountId,
+          bankAccountId: debitAccountId,
+          debitMinor: amountMinor,
+          creditMinor: 0n,
+        },
+        {
+          ledgerAccountId: bankCashLedgerAccountId!,
+          bankAccountId: null,
+          debitMinor: 0n,
+          creditMinor: amountMinor,
+        },
+      ];
+    } else if (originalKind === "WITHDRAWAL") {
+      journalLines = [
+        {
+          ledgerAccountId: bankCashLedgerAccountId!,
+          bankAccountId: null,
+          debitMinor: amountMinor,
+          creditMinor: 0n,
+        },
+      ];
+
+      if (feeMinor > 0n) {
+        journalLines.push({
+          ledgerAccountId: ledgerAccountIds.get(
+            WITHDRAWAL_FEE_REVENUE_LEDGER_CODE,
+          )!,
+          bankAccountId: null,
+          debitMinor: feeMinor,
+          creditMinor: 0n,
+        });
+      }
+
+      journalLines.push({
+        ledgerAccountId: customerDepositsLedgerAccountId,
+        bankAccountId: creditAccountId,
+        debitMinor: 0n,
+        creditMinor: totalMinor,
+      });
+    } else {
+      journalLines = [
+        {
+          ledgerAccountId: customerDepositsLedgerAccountId,
+          bankAccountId: debitAccountId,
+          debitMinor: amountMinor,
+          creditMinor: 0n,
+        },
+      ];
+
+      if (feeMinor > 0n) {
+        journalLines.push({
+          ledgerAccountId: ledgerAccountIds.get(
+            TRANSFER_FEE_REVENUE_LEDGER_CODE,
+          )!,
+          bankAccountId: null,
+          debitMinor: feeMinor,
+          creditMinor: 0n,
+        });
+      }
+
+      journalLines.push({
+        ledgerAccountId: customerDepositsLedgerAccountId,
+        bankAccountId: creditAccountId,
+        debitMinor: 0n,
+        creditMinor: totalMinor,
+      });
+    }
+
+    assertBalancedJournalLines(journalLines);
+
+    for (const accountId of sortedAccountIds) {
+      await client.query(
+        `
+          UPDATE bank_accounts
+          SET balance = $1::numeric(15,2)
+          WHERE account_id = $2::bigint
+        `,
+        [formatMinorToDecimal(resultingBalances.get(accountId)!), accountId],
+      );
+    }
+
+    const journalDescription = `Reversal of transaction ${input.originalTransactionId}: ${input.reason}`;
+
+    const transactionResult = await client.query<TransactionRow>(
+      `
+        INSERT INTO transactions (
+          transaction_type_id,
+          source_account_id,
+          destination_account_id,
+          initiated_by_user_id,
+          processed_by_employee_id,
+          amount,
+          fee_amount,
+          status,
+          reference_transaction_id,
+          idempotency_key,
+          description,
+          completed_at
+        )
+        VALUES (
+          $1::bigint,
+          $2::bigint,
+          $3::bigint,
+          $4::bigint,
+          $5::bigint,
+          $6::numeric(15,2),
+          $7::numeric(15,2),
+          'COMPLETED',
+          $8::bigint,
+          $9::uuid,
+          $10,
+          CURRENT_TIMESTAMP
+        )
+        RETURNING
+          transaction_id::text AS transaction_id,
+          transaction_type_id::text AS transaction_type_id,
+          source_account_id::text AS source_account_id,
+          destination_account_id::text AS destination_account_id,
+          initiated_by_user_id::text AS initiated_by_user_id,
+          processed_by_employee_id::text AS processed_by_employee_id,
+          amount::text AS amount,
+          fee_amount::text AS fee_amount,
+          status,
+          reference_transaction_id::text AS reference_transaction_id,
+          idempotency_key::text AS idempotency_key,
+          description,
+          created_at,
+          completed_at
+      `,
+      [
+        reversalTransactionType.transaction_type_id,
+        originalTransaction.destination_account_id,
+        originalTransaction.source_account_id,
+        input.employeeUserId,
+        employeeId,
+        formatMinorToDecimal(amountMinor),
+        formatMinorToDecimal(feeMinor),
+        input.originalTransactionId,
+        input.idempotencyKey,
+        input.reason,
+      ],
+    );
+
+    const insertedTransaction = transactionResult.rows[0];
+    if (!insertedTransaction) {
+      throw new InternalServerError("Failed to create transaction");
+    }
+
+    const journalEntryResult = await client.query<{
+      journal_entry_id: string;
+    }>(
+      `
+        INSERT INTO journal_entries (
+          transaction_id,
+          description
+        )
+        VALUES ($1::bigint, $2)
+        RETURNING journal_entry_id::text AS journal_entry_id
+      `,
+      [insertedTransaction.transaction_id, journalDescription],
+    );
+
+    const journalEntry = journalEntryResult.rows[0];
+    if (!journalEntry) {
+      throw new InternalServerError("Failed to create journal entry");
+    }
+
+    for (const line of journalLines) {
+      await client.query(
+        `
+          INSERT INTO journal_entry_lines (
+            journal_entry_id,
+            ledger_account_id,
+            bank_account_id,
+            debit,
+            credit
+          )
+          VALUES (
+            $1::bigint,
+            $2::bigint,
+            $3::bigint,
+            $4::numeric(15,2),
+            $5::numeric(15,2)
+          )
+        `,
+        [
+          journalEntry.journal_entry_id,
+          line.ledgerAccountId,
+          line.bankAccountId,
+          formatMinorToDecimal(line.debitMinor),
+          formatMinorToDecimal(line.creditMinor),
+        ],
+      );
+    }
+
+    const statusUpdateResult = await client.query(
+      `
+        UPDATE transactions
+        SET status = 'REVERSED'
+        WHERE transaction_id = $1::bigint
+          AND status = 'COMPLETED'
+      `,
+      [input.originalTransactionId],
+    );
+
+    if (statusUpdateResult.rowCount !== 1) {
+      throw new ConflictError("Transaction has already been reversed");
+    }
+
+    const details = {
+      transaction_id: insertedTransaction.transaction_id,
+      transaction_type: "REVERSAL",
+      original_transaction_id: input.originalTransactionId,
+      original_transaction_type: originalKind,
+      source_account_id: insertedTransaction.source_account_id,
+      destination_account_id: insertedTransaction.destination_account_id,
+      initiated_by_user_id: input.employeeUserId,
+      processed_by_employee_id: employeeId,
+      amount: formatMinorToDecimal(amountMinor),
+      fee_amount: formatMinorToDecimal(feeMinor),
+      total_amount: formatMinorToDecimal(totalMinor),
+      reason: input.reason,
+      description: input.reason,
+      debit_account_id: debitAccountId,
+      credit_account_id: creditAccountId,
+      resulting_debit_balance: debitAccountId
+        ? formatMinorToDecimal(resultingBalances.get(debitAccountId)!)
+        : null,
+      resulting_credit_balance: creditAccountId
+        ? formatMinorToDecimal(resultingBalances.get(creditAccountId)!)
+        : null,
+      idempotency_key: input.idempotencyKey,
+    };
+
+    await client.query(
+      `
+        INSERT INTO audit_logs (
+          user_id,
+          action,
+          entity_type,
+          entity_id,
+          details
+        )
+        VALUES (
+          $1::bigint,
+          'TRANSACTION_REVERSED',
+          'TRANSACTIONS',
+          $2::bigint,
+          $3::jsonb
+        )
+      `,
+      [
+        input.employeeUserId,
+        insertedTransaction.transaction_id,
+        JSON.stringify(details),
+      ],
+    );
+
+    await client.query("COMMIT");
+
+    return {
+      transaction: mapTransactionRow(insertedTransaction, "REVERSAL"),
+      replayed: false,
+    };
+  } catch (error) {
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      // Preserve the original transaction error.
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
+};
+
+const executeReversalTransactionWithRecovery = async (
+  input: ReversalTransactionRepositoryInput,
+): Promise<ReversalTransactionResult> => {
+  try {
+    return await executeReversalTransaction(input);
+  } catch (error) {
+    if (
+      error instanceof DatabaseError &&
+      error.code === "23505" &&
+      (error.constraint === "uq_transactions_idempotency" ||
+        error.constraint === "uq_transactions_single_reversal_reference")
+    ) {
+      const transactionTypeResult = await pool.query<TransactionTypeRow>(
+        `
+          SELECT
+            transaction_type_id::text AS transaction_type_id,
+            name
+          FROM transaction_types
+          WHERE name = 'REVERSAL'
+          LIMIT 1
+        `,
+      );
+
+      const transactionType = transactionTypeResult.rows[0];
+      if (!transactionType) {
+        throw error;
+      }
+
+      const existingResult = await pool.query<TransactionRow>(
+        EXISTING_TRANSACTION_SQL,
+        [input.employeeUserId, input.idempotencyKey],
+      );
+
+      const existingTransaction = existingResult.rows[0];
+      if (existingTransaction) {
+        if (
+          !isSameReversalRequest(
+            existingTransaction,
+            transactionType.transaction_type_id,
+            input,
+          )
+        ) {
+          throw new ConflictError(IDEMPOTENCY_CONFLICT_MESSAGE);
+        }
+
+        return {
+          transaction: mapTransactionRow(existingTransaction, "REVERSAL"),
+          replayed: true,
+        };
+      }
+
+      if (error.constraint === "uq_transactions_single_reversal_reference") {
+        throw new ConflictError("Transaction has already been reversed");
+      }
+
+      throw error;
+    }
+
+    throw error;
+  }
+};
+
+export const createReversalTransaction = async (
+  input: ReversalTransactionRepositoryInput,
+): Promise<ReversalTransactionResult> => {
+  return executeReversalTransactionWithRecovery(input);
 };
 
 export interface TransactionListItem {

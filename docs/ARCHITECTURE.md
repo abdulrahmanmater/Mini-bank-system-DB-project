@@ -66,15 +66,16 @@ Implemented foundation:
 - `src/routes/index.ts`: base API router mounted by app; mounts auth router at `/auth` and customers router at `/customers` (exposed under `/api/auth` and `/api/customers`).
 - `src/routes/auth.routes.ts`, `src/controllers/auth.controller.ts`, `src/services/auth.service.ts`, `src/repositories/auth.repository.ts`, `src/validators/auth.validator.ts`: implement customer registration, login, `GET /api/auth/me`, and `POST /api/auth/logout` (implementation is code/source-verified only; no DB-connected runtime integration tests or automated test suite). Login creates/replaces the single DB session with JWT `sid` + SHA-256 token hash; logout verifies the JWT independently and supports idempotent repeated logout when the session is already absent.
 - `src/routes/customers.routes.ts`, `src/controllers/customers.controller.ts`, `src/services/customers.service.ts`, `src/repositories/customers.repository.ts`, `src/validators/customers.validator.ts`: implement `GET /api/customers` and `GET /api/customers/:customer_id` for `EMPLOYEE`/`ADMIN`, and `PATCH /api/customers/:customer_id/approval` for `EMPLOYEE` only (`ADMIN`/`CUSTOMER` forbidden). Approval/rejection conditionally updates only `PENDING` customers, resolves reviewer via `employees.user_id`, and inserts an `audit_logs` row (`CUSTOMER_APPROVED` / `CUSTOMER_REJECTED`) in the same DB transaction. Source-verified only; not runtime-verified against live PostgreSQL.
+- `src/routes/transactions.routes.ts`, `src/controllers/transactions.controller.ts`, `src/services/transactions.service.ts`, `src/repositories/transactions.repository.ts`, `src/validators/transactions.validator.ts`: implement employee-only deposits/withdrawals, customer-only transfers, role-scoped history/details, and employee-only reversals (`POST /api/transactions/:transaction_id/reversal`, full/mirrored-journal reversal with ordered row locks, conditional original-status flip, and `TRANSACTION_REVERSED` audit in one DB transaction). Source-verified only for reversals; not runtime-verified against live PostgreSQL.
 - `src/middlewares/`: `auth` validates JWT + matching DB session (session ID/user ID, token hash, expiry, user status, role); authorize, canManageUser, validate (Zod), not-found, global-error-handler implemented; `error.middleware.ts` is empty placeholder.
 - `src/errors/`: AppError + HTTP error subclasses implemented; `error-codes.ts` is empty.
 - `src/utils/`: JWT (`id` string, `role`, `sid`), password, and SHA-256 token-hash helpers implemented.
 - `src/constants/status.ts`: role/status code enums.
 
 Not implemented (placeholders/empty):
-- Feature controllers, services, repositories, validators, and route files beyond authentication and customer management remain placeholders/empty.
-- Business feature endpoints beyond health, authentication, and customer management (accounts, transactions, beneficiaries, fees/limits, audit-log read endpoint, failed attempts, reports, journal entries).
-- Audit logging is currently limited to successful customer approval/rejection; no other operation writes `audit_logs` yet, and no failed-attempt logging or audit-log read endpoint is implemented.
+- Feature controllers, services, repositories, validators, and route files beyond authentication, customer management, bank accounts, and transactions remain placeholders/empty.
+- Business feature endpoints beyond health, authentication, customer management, bank accounts, deposits/withdrawals/transfers, transaction history/details, and reversals (beneficiaries, fees/limits administration, audit-log/failed-attempt read endpoints, failed-attempt logging, reports, journal-entry endpoints).
+- Audit logging is implemented for successful customer approval/rejection, bank account opening/status updates, and completed deposits/withdrawals/transfers/reversals (`TRANSACTION_REVERSED`); no audit-log read endpoint is implemented.
 
 ## 6. Request Lifecycle (Current)
 

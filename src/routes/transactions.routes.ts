@@ -7,6 +7,7 @@ import {
   createWithdrawalHandler,
   getTransactionHandler,
   listTransactionsHandler,
+  reverseTransactionHandler,
 } from "../controllers/transactions.controller";
 import { auth } from "../middlewares/auth.middleware";
 import { authorize } from "../middlewares/authorize.middleware";
@@ -17,6 +18,7 @@ import {
   createWithdrawalSchema,
   getTransactionSchema,
   listTransactionsSchema,
+  reverseTransactionSchema,
 } from "../validators/transactions.validator";
 
 const router = Router();
@@ -43,6 +45,14 @@ router.post(
   authorize(UserRole.CUSTOMER),
   validate(createTransferSchema),
   createTransferHandler,
+);
+
+router.post(
+  "/:transaction_id/reversal",
+  auth,
+  authorize(UserRole.EMPLOYEE),
+  validate(reverseTransactionSchema),
+  reverseTransactionHandler,
 );
 
 router.get(

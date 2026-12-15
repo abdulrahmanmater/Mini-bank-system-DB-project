@@ -3,6 +3,7 @@ import type { Request, Response } from "express";
 import {
   assertValidIdempotencyKey,
   createDeposit,
+  createReversal,
   createTransfer,
   createWithdrawal,
   getTransactionById,
@@ -14,6 +15,8 @@ import type {
   CreateWithdrawalBody,
   GetTransactionParams,
   ListTransactionsQuery,
+  ReverseTransactionBody,
+  ReverseTransactionParams,
 } from "../validators/transactions.validator";
 
 export const createDepositHandler = async (
@@ -83,6 +86,33 @@ export const createTransferHandler = async (
     description: body.description,
     idempotencyKey,
     customerUserId: req.user!.id,
+  });
+
+  res.status(replayed ? 200 : 201).json({
+    status: "success",
+    data: {
+      transaction,
+    },
+  });
+};
+
+export const reverseTransactionHandler = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  const { body, params } = req.validated as {
+    body: ReverseTransactionBody;
+    params: ReverseTransactionParams;
+  };
+  const idempotencyKey = assertValidIdempotencyKey(
+    req.headers["idempotency-key"],
+  );
+
+  const { transaction, replayed } = await createReversal({
+    originalTransactionId: params.transaction_id,
+    reason: body.reason,
+    idempotencyKey,
+    employeeUserId: req.user!.id,
   });
 
   res.status(replayed ? 200 : 201).json({
