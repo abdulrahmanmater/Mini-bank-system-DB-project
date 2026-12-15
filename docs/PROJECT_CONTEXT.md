@@ -7,17 +7,20 @@ A mini banking backend for internal banking operations, designed around PostgreS
 ## Current Status
 
 - The PostgreSQL schema exists and is the source of truth. It is documented in `docs/DATABASE_SCHEMA.md` (verified 2026-12-13 against PostgreSQL 18.4, database `mini_bank_system`).
-- The backend is a layered Express/TypeScript API with implemented endpoints: `GET /api/health`, `POST /api/auth/register/customer`, `POST /api/auth/login`, `GET /api/auth/me`, and `POST /api/auth/logout`. Authentication endpoints and JWT + database-session validation middleware are implemented in code (not runtime-verified against live PostgreSQL); other feature endpoints are not implemented.
-- Foundation pieces implemented in code: env config, `pg` pool connection lifecycle, app/server bootstrap, `/api` router (mounting `/api/auth`), global error handling, not-found handling, Zod validation middleware, auth/authorization middleware, JWT/password/SHA-256 token-hash utilities, and shared error/status/type definitions.
-- Authentication feature modules are implemented; other feature modules (users/accounts/transactions/etc.) remain mostly empty placeholders.
+- The backend is a layered Express/TypeScript API with implemented endpoints: `GET /api/health`, `POST /api/auth/register/customer`, `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/logout`, `GET /api/customers`, `GET /api/customers/:customer_id`, and `PATCH /api/customers/:customer_id/approval`. Authentication, JWT + database-session validation middleware, and customer management endpoints are implemented in code (not runtime-verified against live PostgreSQL); other feature endpoints are not implemented.
+- Customer management behavior in code: listing/details require `EMPLOYEE` or `ADMIN`; approval/rejection requires `EMPLOYEE` only (`ADMIN`/`CUSTOMER` forbidden), only `PENDING` customers can be reviewed, and the reviewer is resolved from the authenticated user via `employees.user_id`.
+- Audit logging is implemented only for successful customer approval/rejection: the customer update and `audit_logs` insert run in one DB transaction, recording `CUSTOMER_APPROVED`/`CUSTOMER_REJECTED`, actor employee user ID, customer ID, previous/new approval status, reviewer and review time; failed `404`/`409` paths write no audit row. Other operations are not audited yet, and no audit-log read endpoint is implemented.
+- Foundation pieces implemented in code: env config, `pg` pool connection lifecycle, app/server bootstrap, `/api` router (mounting `/api/auth` and `/api/customers`), global error handling, not-found handling, Zod validation middleware, auth/authorization middleware, JWT/password/SHA-256 token-hash utilities, and shared error/status/type definitions.
+- Authentication and customer management feature modules are implemented; other feature modules (users/accounts/transactions/etc.) remain mostly empty placeholders.
 - `npm test` is a stub and there is no automated test suite.
 
 ## Main Features (documented/intended)
 
 | Area | Documented behavior | Current API status |
 | --- | --- | --- |
-| Customer registration | Customer signs up, then waits for approval (`PENDING`/`APPROVED`/`REJECTED`) | Registration implemented in code (`POST /api/auth/register/customer`; creates user+customer atomically, no auto-login); approval workflow not implemented |
-| Employee approval | Employee reviews a customer application | Not implemented |
+| Customer registration | Customer signs up, then waits for approval (`PENDING`/`APPROVED`/`REJECTED`) | Registration implemented in code (`POST /api/auth/register/customer`; creates user+customer atomically, no auto-login); customer approval/rejection implemented in code (`PATCH /api/customers/:customer_id/approval`), not runtime-verified against live PostgreSQL |
+| Employee approval | Employee reviews a customer application | Implemented in code: `EMPLOYEE` only (`ADMIN`/`CUSTOMER` forbidden); only `PENDING` customers can be reviewed; reviewer resolved from authenticated user via `employees.user_id`; approval/rejection writes an `audit_logs` row in the same DB transaction (`CUSTOMER_APPROVED`/`CUSTOMER_REJECTED`); already-reviewed customer returns `409`; not runtime-verified against live PostgreSQL |
+| Customer management reads | Staff list/view customers | Implemented in code: `GET /api/customers` (pagination/filter/sort, `EMPLOYEE`/`ADMIN` only) and `GET /api/customers/:customer_id` (`EMPLOYEE`/`ADMIN` only); not runtime-verified against live PostgreSQL |
 | Authentication | User login and protected access (short-lived access token only; no refresh token) | Implemented in code: login, `GET /api/auth/me`, `POST /api/auth/logout`, and JWT + DB-session validation middleware. JWT claims: `id` (BIGINT string), `role`, `sid`; complete JWT SHA-256 hashed into `sessions.session_token_hash`; login atomically creates/replaces the single session; logout independently verifies JWT and is idempotent when the session is absent (not runtime-verified against live PostgreSQL) |
 | Account management | One non-closed bank account per customer; account types SAVINGS/CURRENT | Not implemented |
 | Deposits | Employee deposits cash into a customer account; deposit fee is 0 EGP | Not implemented |
@@ -26,15 +29,15 @@ A mini banking backend for internal banking operations, designed around PostgreS
 | Reversals | Authorized employee reverses a completed transaction; reversal fee is 0 EGP | Not implemented |
 | Double-entry ledger | Each completed financial operation should have a balanced journal entry and journal lines | Not implemented |
 | Fees and limits | Fees and daily limits stored in database tables/reference data | Not implemented |
-| Audit and failures | Audit log and failed-attempt log tables exist | Not implemented |
+| Audit and failures | Audit log and failed-attempt log tables exist | Partially implemented: customer approval/rejection writes `audit_logs` atomically (`CUSTOMER_APPROVED`/`CUSTOMER_REJECTED`, actor user ID, customer entity ID, previous/new status details, timestamp); other operations are not audited yet; failed-attempt logging not implemented; no audit-log read endpoint implemented |
 | Sessions | Session table exists; one active session row per user (`sessions.user_id` is unique) | Implemented in code: login creates/replaces the single session row; protected requests validate matching JWT + DB session (session/user/token hash/expiry/user status/role); logout conditionally deletes the matching unexpired session and returns `200` idempotently when absent; `sessions.last_activity_at` updates not implemented |
 | Health check | API liveness endpoint | Implemented (`GET /api/health`) |
 
 ## Actors
 
-- **Customer**: can self-register (`POST /api/auth/register/customer`), log in, view own safe profile (`GET /api/auth/me`), and log out; approval workflow and customer banking actions are not yet implemented in API.
-- **Employee**: reviews customers and performs operational actions such as deposits/withdrawals/reversals (not yet implemented in API).
-- **Admin**: employee with elevated administrative access (exact permission matrix not finalized).
+- **Customer**: can self-register (`POST /api/auth/register/customer`), log in, view own safe profile (`GET /api/auth/me`), and log out; cannot access customer management endpoints (`EMPLOYEE`/`ADMIN` required for listing/details, `EMPLOYEE` only for approval); customer banking actions are not yet implemented in API.
+- **Employee**: can list/view customers (`GET /api/customers`, `GET /api/customers/:customer_id`) and approve/reject `PENDING` customers (`PATCH /api/customers/:customer_id/approval`) in code (not runtime-verified against live PostgreSQL); operational actions such as deposits/withdrawals/reversals are not yet implemented in API.
+- **Admin**: can list/view customers; cannot approve/reject customers (`EMPLOYEE` only); elevated permission matrix for other operations is not finalized.
 
 ## Database Status
 

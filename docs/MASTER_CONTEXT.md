@@ -21,9 +21,11 @@ The backend and frontend support the database project. Do not add unnecessary co
 
 - Backend stack: Node.js, TypeScript (`strict`), Express 5.3.0, PostgreSQL access via `pg` (raw SQL), Zod, JWT, bcrypt.
 - Architecture: **Layered Architecture** (approved). No Clean Architecture/DDD layering.
-- Implemented endpoints: `GET /api/health`, `POST /api/auth/register/customer`, `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/logout`.
+- Implemented endpoints: `GET /api/health`, `POST /api/auth/register/customer`, `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/logout`, `GET /api/customers`, `GET /api/customers/:customer_id`, `PATCH /api/customers/:customer_id/approval`.
+- Customer management is implemented in code (not runtime-verified against live PostgreSQL): customer listing/details are available to `EMPLOYEE` and `ADMIN`; approval/rejection is `EMPLOYEE` only (`ADMIN`/`CUSTOMER` forbidden), requires `PENDING` status, resolves the reviewer via `employees.user_id`, and updates the customer + audit log together.
+- Audit logging is implemented only for successful customer approval/rejection: one `audit_logs` row is inserted in the same DB transaction as the conditional customer update (`user_id`, `action` = `CUSTOMER_APPROVED`/`CUSTOMER_REJECTED`, `entity_type` = `CUSTOMERS`, `entity_id` = customer ID, `details` with customer/previous+new status/reviewer/review time, `created_at` default). Failed `404`/`409` paths write no audit row. No other operations write audit logs, and no audit-log read endpoint exists.
 - API foundation present: app middleware stack, `/api` router mount, not-found middleware, global error handler, Zod validation middleware, JWT + DB-session validation middleware (`src/middlewares/auth.middleware.ts`), authorize middleware, JWT/password/SHA-256 token-hash utilities, env config, DB pool bootstrap.
-- Authentication feature modules are implemented; other feature modules (users/accounts/transactions/etc.) remain mostly placeholders.
+- Authentication and customer management feature modules are implemented in code; other feature modules (users/accounts/transactions/etc.) remain mostly placeholders.
 - `npm test` is a stub (`echo "No tests configured" && exit 1`); no automated test suite exists.
 - PostgreSQL schema is live and treated as source of truth; no schema/migration files in repo.
 

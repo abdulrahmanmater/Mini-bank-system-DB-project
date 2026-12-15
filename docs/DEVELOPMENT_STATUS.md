@@ -2,9 +2,9 @@
 
 ## Current Phase
 
-**Phase 0/1 — Foundation with initial auth feature endpoints**
+**Phase 0/1 — Foundation with authentication and audited customer review endpoints**
 
-The live PostgreSQL schema exists and is treated as frozen. The backend has a layered Express/TypeScript foundation and basic middleware/utilities, plus customer registration, login, logout, `GET /api/auth/me`, and DB-session-validated authentication middleware. Most other business feature endpoints are not implemented.
+The live PostgreSQL schema exists and is treated as frozen. The backend has a layered Express/TypeScript foundation and basic middleware/utilities, plus customer registration, login, logout, `GET /api/auth/me`, DB-session-validated authentication middleware, employee/admin customer listing and details endpoints, and employee-only audited customer approval/rejection. Most other business feature endpoints are not implemented. Project documentation (`AGENTS.md`, `docs/`) is synchronized to this state and distinguishes implemented customer approval audit logging from unaudited operations and planned endpoints.
 
 ## 1. Completed and Verified
 
@@ -28,6 +28,10 @@ The live PostgreSQL schema exists and is treated as frozen. The backend has a la
 | Login endpoint (`POST /api/auth/login`) | Implemented in code (not runtime-verified against DB) | Route/validator/controller/service/repository added; JWT `sid`, token hashing, and atomic session replacement implemented; no DB/runtime integration test executed |
 | Current-user endpoint (`GET /api/auth/me`) | Implemented in code (not runtime-verified against DB) | Route protected by `auth` middleware; safe profile returned via repository/service/controller; no DB/runtime integration test executed |
 | Logout endpoint (`POST /api/auth/logout`) | Implemented in code (not runtime-verified against DB) | Valid-JWT/idempotent logout; validates matching DB session when present and conditionally deletes only it; no DB/runtime integration test executed |
+| Customer listing endpoint (`GET /api/customers`) | Implemented in code (not runtime-verified against DB) | Route protected by `auth` + `authorize(EMPLOYEE, ADMIN)`; pagination/filter/sort validation; parameterized SQL reads `customers` joined with `users`; returns safe customer fields + `pagination`; no DB/runtime integration test executed |
+| Customer details endpoint (`GET /api/customers/:customer_id`) | Implemented in code (not runtime-verified against DB) | Route protected by `auth` + `authorize(EMPLOYEE, ADMIN)`; validates positive BIGINT string ID; returns safe customer profile/approval fields or existing `NotFoundError`; no DB/runtime integration test executed |
+| Customer approval endpoint (`PATCH /api/customers/:customer_id/approval`) | Implemented in code (not runtime-verified against DB) | Route protected by `auth` + `authorize(EMPLOYEE)` (ADMIN/CUSTOMER forbidden); strict body accepts only `approval_status` `APPROVED`/`REJECTED`; transactional conditional `UPDATE customers ... FROM employees` resolves reviewer from `employees.user_id` and sets `reviewed_by`/`reviewed_at`; inserts `audit_logs` row (`user_id`, action, `entity_type='CUSTOMERS'`, `entity_id`, `details`, `created_at` default) in the same transaction; `409 ConflictError` for non-PENDING; no DB/runtime integration test executed |
+| Customer approval audit logging | Implemented in code (not runtime-verified against DB) | Successful approval/rejection inserts `audit_logs` in the same DB transaction as the customer update; failed/no-update paths roll back and create no audit row; no DB/runtime integration test executed |
 | TypeScript compilation | Passes (latest check) | `.\node_modules\.bin\tsc.cmd --noEmit` exit 0 |
 | Production build | Passes (latest check) | `cmd /c npm run build` exit 0 |
 | Test script | Stub only | `npm test` => `echo "No tests configured" && exit 1` |
@@ -36,23 +40,24 @@ The live PostgreSQL schema exists and is treated as frozen. The backend has a la
 
 | Area | Status | Notes |
 | --- | --- | --- |
-| Layered architecture | Partially implemented | Structure exists; feature modules beyond authentication remain placeholders |
+| Layered architecture | Partially implemented | Structure exists; authentication and customer modules are implemented; feature modules beyond these remain placeholders |
 | Auth foundation | Partially implemented | JWT/password utilities, customer registration, login, logout, `GET /api/auth/me`, and DB-session-backed auth middleware exist; session activity updates and employee/admin creation are not implemented |
+| Customer management | Partially implemented | Employee/admin customer listing and details endpoints and employee-only audited approval/rejection exist; other customer operations are not implemented |
+| Audit logging | Partially implemented | Successful customer approval/rejection writes `audit_logs` atomically with the customer update; other operations do not yet write audit logs |
 | Error handling | Partially implemented | Active global handler exists; `src/middlewares/error.middleware.ts` and `src/errors/error-codes.ts` are empty placeholders |
-| API contract | Partially implemented | Health/error shapes exist; registration, login, logout, and `GET /api/auth/me` success use `{status:"success",data}`; no finalized envelope/versioning decision |
-| Validation | Partially implemented | Generic Zod middleware exists; auth registration and login schemas exist; other feature schemas not implemented |
+| API contract | Partially implemented | Health/error shapes exist; registration, login, logout, `GET /api/auth/me`, customer listing, customer details, and customer approval success use `{status:"success",data}`; no finalized envelope/versioning decision |
+| Validation | Partially implemented | Generic Zod middleware exists; auth and customer schemas exist; other feature schemas not implemented |
 
 ## 3. Not Implemented
 
 - Authentication features beyond customer registration, login, logout, and `GET /api/auth/me` (no refresh-token flow)
-- User/customer/employee management endpoints (beyond customer self-registration)
-- Customer approval workflow endpoints
+- User/customer/employee management endpoints (beyond customer self-registration, customer listing, customer details, and customer approval/rejection)
 - Bank account endpoints
 - Deposit/withdrawal/transfer endpoints
 - Reversal endpoints
 - Ledger/journal posting logic
 - Fee/limit enforcement logic
-- Audit logging implementation
+- Audit logging beyond customer approval/rejection
 - Failed-attempt logging implementation
 - Session management beyond login/logout persistence and request validation (last-activity updates)
 - Beneficiaries endpoints
@@ -73,8 +78,11 @@ The live PostgreSQL schema exists and is treated as frozen. The backend has a la
 - **`GET /api/auth/me` not runtime-verified against live DB:** implementation compiles and builds, but no DB-connected execution/integration test was run.
 - **Logout not runtime-verified against live DB:** implementation compiles and builds, but no DB-connected execution/integration test was run.
 - **Auth middleware not runtime-verified against live DB:** middleware now validates JWT plus DB session/session hash/expiry/user status/role in code, but no DB-connected execution/integration test was run.
-- **Limited protected-endpoint coverage:** only `GET /api/auth/me` uses `auth` middleware; logout verifies the JWT independently for idempotency, and `sessions.last_activity_at` updates remain PROPOSED (no DB trigger).
-- **Doc/history drift:** some docs still describe older states; `DEVELOPMENT_STATUS.md` was updated for this task only.
+- **Customer listing/details not runtime-verified against live DB:** implementations compile and build, but no DB-connected execution/integration test was run.
+- **Customer approval/rejection not runtime-verified against live DB:** implementation compiles and builds, but no DB-connected execution/integration test was run.
+- **Customer approval audit logging not runtime-verified against live DB:** transactional update + `audit_logs` insert compiles and builds, but no DB-connected execution/integration test was run.
+- **Limited protected-endpoint coverage:** protected endpoints are `GET /api/auth/me`, `GET /api/customers`, `GET /api/customers/:customer_id`, and `PATCH /api/customers/:customer_id/approval`; logout verifies the JWT independently for idempotency, and `sessions.last_activity_at` updates remain PROPOSED (no DB trigger).
+- **Doc synchronization:** `AGENTS.md` and `docs/` were synchronized to describe customer management and the customer-approval-only audit logging scope; remaining endpoints/operations stay marked Planned/PROPOSED. (No code or DB changes were made by the docs review.)
 
 ## 5. Next Recommended Steps
 
@@ -101,7 +109,7 @@ The live PostgreSQL schema exists and is treated as frozen. The backend has a la
 - **Errors:** missing/malformed token, invalid/expired JWT, missing/mismatched/replaced/expired session, and role mismatch return `401 Unauthorized`; suspended user returns `403 Forbidden`; DB errors propagate to the existing global error handler.
 - **Verified:** TypeScript typecheck (`.\node_modules\.bin\tsc.cmd --noEmit`) exit 0; production build (`cmd /c npm run build`) exit 0; validation conditions and SQL parameter usage reviewed.
 - **Not verified:** no runtime DB execution/integration test was performed; `npm test` remains a stub; `GET /api/auth/me` is now the first protected endpoint but has not been runtime-tested against PostgreSQL.
-- **Remaining limitations:** `GET /api/auth/me` exists (Section 8) but is not runtime-verified; logout is implemented independently of `auth` middleware (Section 9); `sessions.last_activity_at` updates are not implemented; other docs may still contain older JWT-only middleware implementation notes.
+- **Remaining limitations:** `GET /api/auth/me` exists (Section 8) but is not runtime-verified; logout is implemented independently of `auth` middleware (Section 9); `sessions.last_activity_at` updates are not implemented.
 
 ## 8. GET /api/auth/me Implementation (this task)
 
@@ -123,4 +131,50 @@ The live PostgreSQL schema exists and is treated as frozen. The backend has a la
 - **Delete safety:** parameterized conditional `DELETE FROM sessions WHERE session_id = $1::uuid AND user_id = $2::bigint AND session_token_hash = $3 AND expires_at > CURRENT_TIMESTAMP`; mismatched or expired sessions are rejected with `401` and cannot be deleted by the conditional delete.
 - **Verified:** TypeScript typecheck (`.\node_modules\.bin\tsc.cmd --noEmit`) exit 0; production build (`cmd /c npm run build`) exit 0; route mounting, validation conditions, and SQL parameter ordering reviewed.
 - **Not verified:** no runtime DB execution/integration test was performed; `npm test` remains a stub.
-- **Remaining limitations:** logout is not runtime-verified; `sessions.last_activity_at` updates are not implemented; other docs may still contain older status notes.
+- **Remaining limitations:** logout is not runtime-verified; `sessions.last_activity_at` updates are not implemented.
+
+## 10. Customer Listing and Details Implementation (this task)
+
+- **Status:** `GET /api/customers` and `GET /api/customers/:customer_id` are implemented in code; not runtime-verified against PostgreSQL.
+- **Files changed:** `src/validators/customers.validator.ts` (new), `src/repositories/customers.repository.ts` (new), `src/services/customers.service.ts` (new), `src/controllers/customers.controller.ts` (new), `src/routes/customers.routes.ts` (new), `src/routes/index.ts`, `docs/DEVELOPMENT_STATUS.md`.
+- **Authorization:** both routes use existing `auth` and `authorize(UserRole.EMPLOYEE, UserRole.ADMIN)` middleware; missing/invalid/expired auth or DB session => `401`; suspended users and CUSTOMER role => `403`; role comes from verified JWT + DB session, not client input.
+- **List behavior:** `GET /api/customers` validates optional `approval_status` (`PENDING`/`APPROVED`/`REJECTED`), `page` (int >= 1, default 1), `page_size` (int 1-100, default 20), `sort` (`created_at` only, default) and `order` (`asc`/`desc`, default `desc`). Returns `200` with `{ "status": "success", "data": { "items": [...], "pagination": { "page", "page_size", "total_items", "total_pages" } } }`; `total_pages` is `0` when `total_items` is `0`.
+- **List response fields:** `customer_id` (BIGINT string), `full_name`, `email`, `phone`, `national_id`, `date_of_birth` (`YYYY-MM-DD`), `address`, `approval_status`, `reviewed_by` (BIGINT string or null), `reviewed_at`, `created_at`.
+- **Details behavior:** `GET /api/customers/:customer_id` validates `customer_id` as a positive BIGINT string within PostgreSQL BIGINT range; returns `200` with `{ "status": "success", "data": { "customer": { ... } } }` containing list fields plus safe `role` and `status`; nonexistent/non-customer ID returns existing `NotFoundError` (`404`, `"Customer not found"`).
+- **SQL/security:** all SQL is parameterized in `src/repositories/customers.repository.ts`; reads `customers INNER JOIN users`; never selects `password_hash`, session hashes, or employee/internal records; customer approval/rejection was not part of that prior task (now implemented in Section 11); database schema/data untouched; authentication behavior unchanged.
+- **Verified:** TypeScript typecheck (`.\node_modules\.bin\tsc.cmd --noEmit`) exit 0; production build (`cmd /c npm run build`) exit 0; `git diff --check` exit 0; source-level review of route mounting, middleware, validation, SQL parameterization, and response fields.
+- **Not verified:** no runtime DB execution/integration test was performed; `npm test` remains a stub.
+- **Remaining limitations:** customer endpoints are not runtime-verified; listing runs separate count and page queries without a shared transaction snapshot; sorting supports only `created_at`.
+
+## 11. Customer Approval / Rejection Implementation (this task)
+
+- **Status:** `PATCH /api/customers/:customer_id/approval` is implemented in code; not runtime-verified against PostgreSQL.
+- **Files changed:** `src/validators/customers.validator.ts`, `src/repositories/customers.repository.ts`, `src/services/customers.service.ts`, `src/controllers/customers.controller.ts`, `src/routes/customers.routes.ts`, `docs/DEVELOPMENT_STATUS.md`.
+- **Authorization:** route uses existing `auth` + `authorize(UserRole.EMPLOYEE)` middleware; only EMPLOYEE is allowed; ADMIN and CUSTOMER => `403`; missing/invalid/expired auth or DB session => `401`; suspended user => `403`. Reviewer ID comes from verified `req.user.id`, never client input.
+- **Request validation:** `customer_id` reuses positive BIGINT string validation (PostgreSQL BIGINT range); body is strict and accepts only `approval_status` = `APPROVED` | `REJECTED`; extra fields including `reviewed_by`/`reviewed_at` are rejected.
+- **SQL behavior:** transactional flow with `BEGIN` / `COMMIT` / `ROLLBACK`: a parameterized conditional statement `UPDATE customers AS c SET approval_status = $1::customer_approval_status, reviewed_by = e.user_id, reviewed_at = CURRENT_TIMESTAMP FROM employees AS e WHERE c.user_id = $2::bigint AND c.approval_status = 'PENDING' AND e.user_id = $3::bigint RETURNING ...`; reviewer is resolved through `employees.user_id` for the authenticated employee user ID; `reviewed_by` and `reviewed_at` are set in the same update; only PENDING rows can update. If no row updates, transaction rolls back and no audit log is written.
+- **Response:** `200` with `{ "status": "success", "data": { "customer": { "customer_id", "approval_status", "reviewed_by", "reviewed_at" } } }` (`customer_id`/`reviewed_by` as BIGINT strings).
+- **No-update handling:** if the conditional update affects no row, service checks customer existence; missing customer => existing `NotFoundError` (`404`, `"Customer not found"`); existing customer not PENDING => `ConflictError` (`409`, `"Customer has already been reviewed"`).
+- **Unchanged state:** does not modify `users.status`, create bank accounts, update other customer columns, or allow direct editing of `reviewed_by`/`reviewed_at`; database schema and Authentication behavior untouched.
+- **Verified:** TypeScript typecheck (`.\node_modules\.bin\tsc.cmd --noEmit`) exit 0; production build (`cmd /c npm run build`) exit 0; `git diff --check` exit 0; source/validator review.
+- **Not verified:** no runtime DB execution/integration test was performed; `npm test` remains a stub.
+- **Remaining limitations:** approval endpoint is not runtime-verified; audit logging was not part of that task (now implemented in Section 12); concurrent review attempts rely on the conditional UPDATE for atomic first-writer-wins behavior.
+
+## 12. Customer Approval Audit Logging Implementation (this task)
+
+- **Status:** Successful customer approval/rejection now inserts an `audit_logs` row atomically with the customer update; not runtime-verified against PostgreSQL.
+- **Files changed:** `src/repositories/customers.repository.ts`, `docs/DEVELOPMENT_STATUS.md`.
+- **Transaction behavior:** `reviewCustomer` uses a checked-out pool client with `BEGIN`; it performs the conditional `UPDATE customers ... FROM employees ... WHERE approval_status = 'PENDING'`; if no row updates it `ROLLBACK`s and returns no result (service then returns `404`/`409` without an audit record); if updated it inserts `audit_logs` and `COMMIT`s; any error during update or audit insert triggers `ROLLBACK` so customer update and audit entry succeed or roll back together.
+- **Audit fields recorded:**
+  - `user_id`: authenticated employee user ID (same value as resolved `employees.user_id`; taken from verified `req.user.id`, never client input).
+  - `action`: `CUSTOMER_APPROVED` for `APPROVED`, `CUSTOMER_REJECTED` for `REJECTED`.
+  - `entity_type`: `CUSTOMERS`.
+  - `entity_id`: affected customer `customers.user_id` as BIGINT.
+  - `details` (`jsonb`): `customer_id`, `previous_approval_status: "PENDING"`, `new_approval_status`, `reviewed_by`, `reviewed_at`.
+  - `created_at`: schema default `CURRENT_TIMESTAMP` in the same transaction.
+- **Client input restrictions:** audit metadata/actor identity are not accepted from clients; existing strict body validation still accepts only `approval_status`.
+- **Failed-path behavior:** `404`/`409` paths write no `audit_logs` row; DB/insert errors propagate after rollback.
+- **Schema:** no new table, column, enum, or schema change; existing `audit_logs` table/enum (`audit_entity_type.CUSTOMERS`) and its indexes are used.
+- **Verified:** TypeScript typecheck (`.\node_modules\.bin\tsc.cmd --noEmit`) exit 0; production build (`cmd /c npm run build`) exit 0; `git diff --check` exit 0; source review of transaction/rollback and audit SQL.
+- **Not verified:** no runtime DB execution/integration test was performed; `npm test` remains a stub.
+- **Remaining limitations:** approval/audit behavior is not runtime-verified against live PostgreSQL; other operations do not yet write audit logs; no audit-log read endpoint is implemented.

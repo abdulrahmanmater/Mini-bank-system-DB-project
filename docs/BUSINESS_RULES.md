@@ -41,6 +41,8 @@ Rules:
 - Banking operations require an approved customer.
 - The reviewer and review time should be recorded when a decision is made.
 
+Implementation note (source-verified; not runtime-verified against live PostgreSQL): `PATCH /api/customers/:customer_id/approval` is restricted to authenticated `EMPLOYEE` users (`ADMIN`/`CUSTOMER` forbidden), accepts only `APPROVED`/`REJECTED`, and updates only `PENDING` customers (already-reviewed customers return `409`). The reviewer is resolved from the authenticated user via `employees.user_id`, and a successful decision writes an `audit_logs` row (`CUSTOMER_APPROVED`/`CUSTOMER_REJECTED`, actor employee user ID, customer ID, previous/new approval status, reviewer/review time, timestamp) in the same DB transaction as the customer update. Failed `404`/`409` paths write no audit row; other operations do not yet write audit logs.
+
 ## 4. Bank Accounts
 
 Account types:

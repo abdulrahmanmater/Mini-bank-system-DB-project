@@ -84,11 +84,12 @@ Current global error handler returns:
 - Oversized body: `413` `"Request body too large"`.
 - Unknown/extra fields: handled by schema behavior (PROPOSED to be explicit per endpoint).
 
-### 2.8 Pagination / Filtering / Sorting (PROPOSED, not implemented)
+### 2.8 Pagination / Filtering / Sorting (implemented for customer listing; general convention PROPOSED)
 
 For list endpoints:
 
 - Query: `page` (int >=1, default 1), `page_size` (int 1-100, default 20), `sort` (endpoint-specific), `order` (`asc|desc`).
+- Implemented for `GET /api/customers` (C-06): optional `approval_status` filter, `sort=created_at` only (default), `order=asc|desc` (default `desc`). Other list endpoints remain PROPOSED.
 - Response:
 
 ```json
@@ -467,20 +468,20 @@ Returned when an active matching session is deleted, or when the JWT is valid bu
 - **Method/URL:** `GET /api/customers`
 - **Description:** List customers for review/management.
 - **Auth:** Yes.
-- **Authorization:** EMPLOYEE, ADMIN (**TBD** exact matrix). CUSTOMER not allowed unless own-record endpoint used.
-- **Status:** Planned.
+- **Authorization:** EMPLOYEE, ADMIN (implemented; CUSTOMER forbidden).
+- **Status:** Implemented in code (not runtime-verified against PostgreSQL).
 - **Status codes:** 200, 400, 401, 403, 500.
 
 ### B. Request
 
-Query params (all optional, PROPOSED):
+Query params (all optional, validated):
 | Param | Type | Notes |
 |---|---|---|
 | `approval_status` | enum | `PENDING` \| `APPROVED` \| `REJECTED` |
 | `page` | int | default 1 |
 | `page_size` | int | default 20, max 100 |
-| `sort` | string | `created_at` (default, PROPOSED) |
-| `order` | string | `desc` \| `asc` |
+| `sort` | string | `created_at` only (default) |
+| `order` | string | `desc` (default) \| `asc` |
 
 ### C. Successful Response (200)
 
@@ -523,14 +524,15 @@ Note: `customer_id` in this API is the customer's `customers.user_id` / `users.u
 
 ### E. Business Rules
 
-- Only authorized staff can list customers.
-- Do not expose password hashes.
+- Only authorized staff (`EMPLOYEE`/`ADMIN`) can list customers; CUSTOMER is forbidden.
+- `total_pages` is `0` when `total_items` is `0`.
+- Do not expose password hashes or session data.
 
 ### F. Database Impact
 
 - Reads: `customers`, `users` (join on `customers.user_id = users.user_id`).
 - Writes: none.
-- Transaction: no.
+- Transaction: no (count and page queries run separately without a shared snapshot).
 
 ---
 
@@ -541,8 +543,8 @@ Note: `customer_id` in this API is the customer's `customers.user_id` / `users.u
 - **Method/URL:** `GET /api/customers/:customer_id`
 - **Description:** Get customer details.
 - **Auth:** Yes.
-- **Authorization:** EMPLOYEE/ADMIN, or CUSTOMER only for own `customer_id` (**PROPOSED/TBD**).
-- **Status:** Planned.
+- **Authorization:** EMPLOYEE, ADMIN (implemented; CUSTOMER forbidden).
+- **Status:** Implemented in code (not runtime-verified against PostgreSQL).
 - **Status codes:** 200, 400, 401, 403, 404, 500.
 
 ### B. Request
@@ -550,7 +552,7 @@ Note: `customer_id` in this API is the customer's `customers.user_id` / `users.u
 Path params:
 | Param | Type | Required | Notes |
 |---|---|---:|---|
-| `customer_id` | string (BIGINT) | yes | Customer's `customers.user_id` / `users.user_id` |
+| `customer_id` | string (BIGINT) | yes | Customer's `customers.user_id` / `users.user_id`; positive BIGINT string within PostgreSQL BIGINT range |
 
 ### C. Successful Response (200)
 
@@ -586,12 +588,13 @@ Path params:
 
 ### E. Business Rules
 
-- Ownership check required for CUSTOMER role.
-- PENDING/REJECTED customer may view own status via this endpoint or `/auth/me` (PROPOSED scope; approved principle is that they may view registration status).
+- Only `EMPLOYEE` and `ADMIN` can view customer details; CUSTOMER self-access is not implemented.
+- Non-customer / nonexistent `customer_id` returns `404` (`"Customer not found"`).
+- PENDING/REJECTED customers may view their own registration status via `GET /api/auth/me` (approved principle).
 
 ### F. Database Impact
 
-- Reads: `customers`, `users`, optionally employee reviewer identity resolution for display (TBD).
+- Reads: `customers`, `users` (join on `customers.user_id = users.user_id`).
 - Writes: none.
 
 ---
@@ -603,18 +606,18 @@ Path params:
 - **Method/URL:** `PATCH /api/customers/:customer_id/approval`
 - **Description:** Approve or reject a customer registration.
 - **Auth:** Yes.
-- **Authorization:** EMPLOYEE or ADMIN (**TBD** exact matrix).
-- **Status:** Planned.
+- **Authorization:** EMPLOYEE only (implemented; ADMIN and CUSTOMER forbidden).
+- **Status:** Implemented in code (not runtime-verified against PostgreSQL).
 - **Status codes:** 200, 400, 401, 403, 404, 409, 500.
 
 ### B. Request
 
-Path: `customer_id` (string BIGINT; customer's `customers.user_id`).
+Path: `customer_id` (positive BIGINT string within PostgreSQL BIGINT range; customer's `customers.user_id`).
 
-Body:
+Body (strict schema; extra fields rejected):
 | Field | Type | Required | Validation / Notes |
 |---|---|---:|---|
-| `approval_status` | string enum | yes | `APPROVED` or `REJECTED` |
+| `approval_status` | string enum | yes | `APPROVED` or `REJECTED`; `PENDING` rejected; `reviewed_by`/`reviewed_at` are not accepted from clients |
 
 Example:
 
@@ -644,26 +647,34 @@ Note: `reviewed_by` is the reviewing employee's `employees.user_id` (BIGINT stri
 
 ### D. Errors
 
-- 400 invalid body/id.
+- 400 invalid body/id (including extra fields).
 - 401 unauthorized.
-- 403 forbidden.
-- 404 customer not found.
-- 409 conflict if already reviewed (PROPOSED) or invalid state transition.
+- 403 forbidden (ADMIN/CUSTOMER roles or suspended user).
+- 404 customer not found (`"Customer not found"`).
+- 409 customer already reviewed (`"Customer has already been reviewed"`).
 
 ### E. Business Rules
 
-- Only authorized employee/admin can review.
-- Reviewer and review time must be recorded.
-- `reviewed_by` must reference an existing employee record (resolved from authenticated employee user).
-- Decision change after APPROVED/REJECTED is **TBD**.
+- Only an authenticated `EMPLOYEE` can review; ADMIN and CUSTOMER are forbidden.
+- Only `PENDING` customers can be reviewed; already `APPROVED`/`REJECTED` returns `409`.
+- Reviewer and review time must be recorded (`reviewed_by` and `reviewed_at` set in the same conditional update).
+- `reviewed_by` references an existing employee record, resolved from the authenticated employee user via `employees.user_id = authenticated user ID`; client-supplied employee/audit metadata is never accepted.
+- No decision-change-after-review operation is implemented; changes to `users.status`, bank accounts, or other customer fields are not performed.
 - Banking operations require APPROVED customer.
 
 ### F. Database Impact
 
 - Reads: `customers`, `users`, `employees` (resolve reviewer employee record).
-- Updates: `customers.approval_status`, `customers.reviewed_by`, `customers.reviewed_at`.
-- Inserts (PROPOSED): `audit_logs` entry.
-- Transaction: recommended (state check + update + audit).
+- Updates: `customers.approval_status`, `customers.reviewed_by`, `customers.reviewed_at` (only when current status is `PENDING`).
+- Inserts (implemented for successful reviews only): one `audit_logs` row per approval/rejection:
+  - `user_id`: authenticated employee user ID (same as resolved `employees.user_id`).
+  - `action`: `CUSTOMER_APPROVED` for `APPROVED`; `CUSTOMER_REJECTED` for `REJECTED`.
+  - `entity_type`: `CUSTOMERS`.
+  - `entity_id`: affected customer `customers.user_id`.
+  - `details` (`jsonb`): `customer_id`, `previous_approval_status: "PENDING"`, `new_approval_status`, `reviewed_by`, `reviewed_at`.
+  - `created_at`: schema default `CURRENT_TIMESTAMP`.
+- Transaction (implemented): conditional `UPDATE` + `audit_logs` `INSERT` run in one DB transaction (`BEGIN`/`COMMIT`/`ROLLBACK`). If the conditional update matches no row, the transaction rolls back and no audit row is written; the service then returns `404` or `409`. Any error during update or audit insertion rolls back both.
+- Audit logging scope: this endpoint is the only implemented operation that writes `audit_logs`; failed `404`/`409` paths and all other operations do not write audit logs.
 
 ---
 
@@ -1409,6 +1420,7 @@ Note: `total_amount` is calculated (`amount + fee_amount`), not a DB column.
 - `transactions.total_amount` does not exist in DB; if returned by API it is a calculated field (`amount + fee_amount` for normal debit/credit semantics as documented per endpoint).
 - `validate_transaction_consistency()` exists in DB but is not trigger-attached; backend must enforce equivalent transaction-shape rules.
 - Failed login-attempt logging is deferred. Financial-operation failure logging through `failed_attempts` is not yet implemented unless current source code proves otherwise. Do not describe proposed logging as existing implemented behavior.
+- Customer approval audit logging is implemented only for successful `PATCH /api/customers/:customer_id/approval` (C-08): one `audit_logs` row (`CUSTOMER_APPROVED`/`CUSTOMER_REJECTED`) is inserted atomically with the customer update. No other operation writes audit logs yet, and no audit-log read endpoint is implemented (`A-08` remains Planned).
 - Reversal (approved): only COMPLETED transactions can be reversed; reversal creates a separate `REVERSAL` transaction referencing the original (`reference_transaction_id`) with its own reversing journal entry; original financial fields and original journal entry remain unchanged; after successful reversal the original transaction status changes from `COMPLETED` to `REVERSED`; reversal transaction has its own status (normally `COMPLETED` on success); balance restoration + reversal records + original status update are atomic in one DB transaction; duplicate reversals prevented.
 - Daily transfer limit (50,000.00 EGP) basis is UNDECIDED (recipient amount vs sender total debit vs other definition).
-- `sessions.last_activity_at`, `users.updated_at`, and audit/failed-attempt writes have no automatic DB trigger behavior; service logic must define writes where approved.
+- `sessions.last_activity_at`, `users.updated_at`, and audit/failed-attempt writes have no automatic DB trigger behavior; service logic must define writes where approved (customer approval audit insertion is explicit in repository code).

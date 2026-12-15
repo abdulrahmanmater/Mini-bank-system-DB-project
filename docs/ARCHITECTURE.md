@@ -63,16 +63,18 @@ Implemented foundation:
 - `src/server.ts`: DB connect before listen, listen error handling, graceful shutdown (SIGINT/SIGTERM), DB disconnect/cleanup.
 - `src/config/env.ts`: dotenv loading + env validation.
 - `src/config/database.ts`: `pg` Pool and connect/disconnect helpers.
-- `src/routes/index.ts`: base API router mounted by app; mounts the auth router at `/auth` (exposed under `/api/auth`).
+- `src/routes/index.ts`: base API router mounted by app; mounts auth router at `/auth` and customers router at `/customers` (exposed under `/api/auth` and `/api/customers`).
 - `src/routes/auth.routes.ts`, `src/controllers/auth.controller.ts`, `src/services/auth.service.ts`, `src/repositories/auth.repository.ts`, `src/validators/auth.validator.ts`: implement customer registration, login, `GET /api/auth/me`, and `POST /api/auth/logout` (implementation is code/source-verified only; no DB-connected runtime integration tests or automated test suite). Login creates/replaces the single DB session with JWT `sid` + SHA-256 token hash; logout verifies the JWT independently and supports idempotent repeated logout when the session is already absent.
+- `src/routes/customers.routes.ts`, `src/controllers/customers.controller.ts`, `src/services/customers.service.ts`, `src/repositories/customers.repository.ts`, `src/validators/customers.validator.ts`: implement `GET /api/customers` and `GET /api/customers/:customer_id` for `EMPLOYEE`/`ADMIN`, and `PATCH /api/customers/:customer_id/approval` for `EMPLOYEE` only (`ADMIN`/`CUSTOMER` forbidden). Approval/rejection conditionally updates only `PENDING` customers, resolves reviewer via `employees.user_id`, and inserts an `audit_logs` row (`CUSTOMER_APPROVED` / `CUSTOMER_REJECTED`) in the same DB transaction. Source-verified only; not runtime-verified against live PostgreSQL.
 - `src/middlewares/`: `auth` validates JWT + matching DB session (session ID/user ID, token hash, expiry, user status, role); authorize, canManageUser, validate (Zod), not-found, global-error-handler implemented; `error.middleware.ts` is empty placeholder.
 - `src/errors/`: AppError + HTTP error subclasses implemented; `error-codes.ts` is empty.
 - `src/utils/`: JWT (`id` string, `role`, `sid`), password, and SHA-256 token-hash helpers implemented.
 - `src/constants/status.ts`: role/status code enums.
 
 Not implemented (placeholders/empty):
-- Non-authentication feature controllers, services, repositories, validators, and feature route files remain placeholders/empty.
-- Business feature endpoints beyond health and authentication (customers, accounts, transactions, beneficiaries, fees/limits, audit logs, failed attempts, reports, journal entries).
+- Feature controllers, services, repositories, validators, and route files beyond authentication and customer management remain placeholders/empty.
+- Business feature endpoints beyond health, authentication, and customer management (accounts, transactions, beneficiaries, fees/limits, audit-log read endpoint, failed attempts, reports, journal entries).
+- Audit logging is currently limited to successful customer approval/rejection; no other operation writes `audit_logs` yet, and no failed-attempt logging or audit-log read endpoint is implemented.
 
 ## 6. Request Lifecycle (Current)
 
