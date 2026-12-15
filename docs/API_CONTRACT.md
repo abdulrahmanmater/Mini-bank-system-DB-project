@@ -23,7 +23,7 @@ Sources of truth: `docs/DATABASE_SCHEMA.md` (live schema), `docs/BUSINESS_RULES.
 - JSON fields: `snake_case`.
 - BIGINT IDs (`users.user_id`, `customers.user_id`, `employees.user_id`, `bank_accounts.account_id`, `transactions.transaction_id`, etc.): JSON strings (approved).
 - UUIDs (`sessions.session_id`, `transactions.idempotency_key`): JSON strings.
-- Money (`numeric(15,2)` in DB): JSON decimal strings, e.g. `"10.00"` (**PROPOSED API convention**; not a verified implemented serialization rule). API must not accept/emit binary floats for money.
+- Money (`numeric(15,2)` in DB): JSON decimal strings, e.g. `"10.00"` (implemented for deposit/withdrawal/transfer endpoints via decimal-string validation; BigInt minor units in backend calculations). API must not accept/emit binary floats for money.
 - Date-only fields: `"YYYY-MM-DD"`.
 - Timestamps: ISO 8601 UTC, e.g. `"2026-12-15T10:30:00.000Z"` (**PROPOSED** where not implemented). Date-only and timestamp fields must not be mixed.
 - Enums: uppercase DB enum values (e.g. `CUSTOMER`, `PENDING`, `ACTIVE`).
@@ -107,20 +107,20 @@ For list endpoints:
 }
 ```
 
-### 2.9 Idempotency (PROPOSED for financial POSTs)
+### 2.9 Idempotency (implemented for deposits, withdrawals, and transfers)
 
-- Header: `Idempotency-Key: <UUID>` (PROPOSED).
-- DB support exists: `transactions` has partial unique index `uq_transactions_idempotency` on `(initiated_by_user_id, idempotency_key)` where `idempotency_key IS NOT NULL`.
-- Same key + same authenticated user + same request payload: return original result (exact replay response code/body TBD/PROPOSED).
-- Same key + different payload: `409 Conflict` (PROPOSED).
-- Missing key: TBD (requiring it for financial operations is recommended).
+- Header: `Idempotency-Key: <UUID>` (**required** for `POST /api/transactions/deposits`, `/withdrawals`, and `/transfers`; missing or non-UUID returns `400`).
+- DB support: `transactions` partial unique index `uq_transactions_idempotency` on `(initiated_by_user_id, idempotency_key)` where `idempotency_key IS NOT NULL`; concurrent duplicates are recovered from the unique violation (`23505`) and re-checked against the committed original.
+- Same key + same authenticated user + same normalized request: return the original transaction with `200` without repeating the operation (`201` on first execution). For transfers the normalized request (`amount_mode`, canonical `requested_amount`, source/destination, description) is persisted as a fingerprint in the `TRANSFER_COMPLETED` audit `details`, because `transactions` stores only calculated `amount`/`fee_amount`; replay is checked before current fee/limit configuration is resolved, and a missing/malformed fingerprint fails safe with `500`.
+- Same key + different normalized request: `409 Conflict`.
+- Failed/rolled-back operations do not consume the key.
 
-### 2.10 Concurrency / Atomicity (PROPOSED implementation rule)
+### 2.10 Concurrency / Atomicity (implemented for financial POSTs)
 
-- All balance-affecting operations use a DB transaction.
-- Lock affected `bank_accounts` rows with `SELECT ... FOR UPDATE` in deterministic order.
-- Recalculate/validate available balance after lock.
-- Insert transaction + journal entry + journal lines + balance updates atomically.
+- All balance-affecting operations use a single DB transaction covering locks/validations, balance updates, the transaction record, journal entry + lines, and the audit log; any failure rolls back everything.
+- Lock affected `bank_accounts` rows with `SELECT ... FOR UPDATE` in deterministic order; withdrawals and transfers first lock the relevant `users` row with `FOR SHARE` (withdrawal owner / transfer initiator), transfers lock both accounts in ascending `account_id` order.
+- Recalculate/validate available balance and configured limits after locking (the transfer daily-limit window derives its Africa/Cairo boundaries from `statement_timestamp()` of the limit query).
+- Insert transaction + journal entry + journal lines + balance updates atomically; journal debits must equal credits (validated in the backend before insertion).
 
 ---
 
@@ -948,7 +948,7 @@ Notes: `total_amount` is a **calculated API response field** (not a DB column). 
 ### F. Database Impact
 
 - Reads: `users`/role, `employees` (resolve acting employee), `bank_accounts` (lock), `customers` (approval), `transaction_types` (DEPOSIT), `fees`, `ledger_accounts`.
-- Inserts: `transactions`, `journal_entries`, `journal_entry_lines` (2+ lines), `audit_logs` (PROPOSED).
+- Inserts: `transactions`, `journal_entries`, `journal_entry_lines` (2+ lines), `audit_logs` (`DEPOSIT_COMPLETED`).
 - Updates: `bank_accounts.balance` (destination +amount).
 - Failed path (PROPOSED): insert `failed_attempts` (no partial financial writes). Financial-operation failure logging through `failed_attempts` is not yet implemented unless current source code proves otherwise.
 - Transaction: **required**.
@@ -1035,7 +1035,7 @@ Note: `total_amount` is a **calculated API response field** (not a DB column). F
 ### F. Database Impact
 
 - Reads: `bank_accounts` (lock), `customers`, `employees` (acting employee), `transaction_types`, `fees`, `ledger_accounts`, `users`.
-- Inserts: `transactions`, `journal_entries`, `journal_entry_lines`, `audit_logs` (PROPOSED), `failed_attempts` on failed business attempt (PROPOSED; not yet implemented unless source code proves otherwise).
+- Inserts: `transactions`, `journal_entries`, `journal_entry_lines`, `audit_logs` (`WITHDRAWAL_COMPLETED`), `failed_attempts` on failed business attempt (PROPOSED; not yet implemented unless source code proves otherwise).
 - Updates: `bank_accounts.balance` (decrease by amount+fee).
 - Transaction: **required**.
 

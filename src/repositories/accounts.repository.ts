@@ -111,7 +111,10 @@ type AccountStatusAuditAction =
   | "ACCOUNT_CLOSED";
 
 const ALLOWED_STATUS_TRANSITIONS: Partial<
-  Record<AccountStatus, Partial<Record<AccountStatus, AccountStatusAuditAction>>>
+  Record<
+    AccountStatus,
+    Partial<Record<AccountStatus, AccountStatusAuditAction>>
+  >
 > = {
   [AccountStatus.ACTIVE]: {
     [AccountStatus.FROZEN]: "ACCOUNT_FROZEN",
@@ -237,7 +240,10 @@ export const createBankAccount = async (
       throw new NotFoundError("Account type not found");
     }
 
-    const employeeId = await findEmployeeIdOrThrow(client, input.employeeUserId);
+    const employeeId = await findEmployeeIdOrThrow(
+      client,
+      input.employeeUserId,
+    );
 
     const existingNonClosedResult = await client.query(
       `
@@ -251,14 +257,16 @@ export const createBankAccount = async (
     );
 
     if (existingNonClosedResult.rows.length > 0) {
-      throw new ConflictError(
-        "Customer already has a non-closed bank account",
-      );
+      throw new ConflictError("Customer already has a non-closed bank account");
     }
 
     let insertedAccount: InsertedAccountRow | null = null;
 
-    for (let attempt = 1; attempt <= MAX_ACCOUNT_NUMBER_ATTEMPTS; attempt += 1) {
+    for (
+      let attempt = 1;
+      attempt <= MAX_ACCOUNT_NUMBER_ATTEMPTS;
+      attempt += 1
+    ) {
       const accountNumber = input.generateAccountNumber();
 
       await client.query("SAVEPOINT insert_bank_account");
@@ -357,11 +365,7 @@ export const createBankAccount = async (
           $3::jsonb
         )
       `,
-      [
-        employeeId,
-        insertedAccount.account_id,
-        JSON.stringify(details),
-      ],
+      [employeeId, insertedAccount.account_id, JSON.stringify(details)],
     );
 
     await client.query("COMMIT");
@@ -532,7 +536,10 @@ export const updateBankAccountStatus = async (
       }
     }
 
-    const employeeId = await findEmployeeIdOrThrow(client, input.employeeUserId);
+    const employeeId = await findEmployeeIdOrThrow(
+      client,
+      input.employeeUserId,
+    );
 
     const updateResult = await client.query<UpdatedAccountRow>(
       `

@@ -112,7 +112,7 @@ This document defines the practical REST API endpoint inventory for the Mini Ban
 - **Included:** endpoints that demonstrate core schema relationships (users/subtypes/sessions, accounts, transactions, journal entries, fees/limits, audit/failed attempts).
 - **Excluded as public CRUD:** `journal_entries`, `journal_entry_lines`, `sessions`, `audit_logs`, `failed_attempts` are system-generated/internal records; no public create/update/delete endpoints.
 - **No table-per-CRUD:** reference tables (`account_types`, `transaction_types`, `ledger_accounts`) are not exposed as CRUD in v1; they can be seeded/managed by DB admins only (TBD if ever exposed).
-- **Beneficiaries:** limited to customer-owned minimal endpoints (list/add/delete) because schema supports them; transfer dependency remains TBD.
+- **Beneficiaries:** limited to customer-owned minimal endpoints (list/add/delete) because schema supports them; implemented transfers (C-14) do not use beneficiaries.
 - **No duplicate-history feature creep:** `GET /api/transactions` is the general role-scoped transaction query; `GET /api/accounts/:account_id/transactions` (A-02) is an optional convenience endpoint scoped to one account. If both are implemented, they must share filtering/authorization rules and avoid divergent behavior.
 
 ## 6. Recommended Implementation Order
@@ -120,26 +120,26 @@ This document defines the practical REST API endpoint inventory for the Mini Ban
 1. **Auth foundation** (C-02/C-03/C-04/C-05): customer registration, login, DB-session-backed JWT validation (hash + session + expiry + user status), me, logout — **implemented in code** (source-verified; not runtime-verified against live PostgreSQL).
 2. **Customer review** (C-06/C-07/C-08): customer listing/details and employee-only approval/rejection with transactional customer review + `audit_logs` insertion — **implemented in code** (source-verified; not runtime-verified against live PostgreSQL).
 3. **Account opening/read/status** (C-09/C-10/C-11/A-12): approved-customer + active-user checks, 16-digit `crypto` account numbers, role-scoped reads, state transitions (`ACTIVE`↔`FROZEN`, `ACTIVE`/`FROZEN`→`CLOSED`), and transactional `audit_logs` — **implemented in code** (source-verified; not runtime-verified against live PostgreSQL).
-4. **Deposits/withdrawals** (C-12/C-13): employee operations, locking affected `bank_accounts` rows (`FOR UPDATE`) and verifying `ACTIVE` status, atomic balance+transaction+journal.
-5. **Transfers** (C-14): ownership, amount modes, limits, fees, concurrency/idempotency.
+4. **Deposits/withdrawals** (C-12/C-13): employee-only operations, locking affected `bank_accounts` rows (`FOR UPDATE`) and verifying `ACTIVE` status, atomic balance+transaction+journal — **implemented in code** (source-verified; not runtime-verified against live PostgreSQL).
+5. **Transfers** (C-14): CUSTOMER-only ownership, amount modes, configured limits/fees, concurrency/idempotency — **implemented in code** (source-verified; not runtime-verified against live PostgreSQL).
 6. **Transaction history** (C-15/C-16): role-scoped reads.
 7. **Additional ops**: reversal, beneficiaries, reports, audit/failed-attempt reads.
 
 ## 7. Unresolved Decisions (must be approved before final contract/implementation)
 
-- Exact role/permission matrix (ADMIN vs EMPLOYEE) for deposits/withdrawals, reversals, reports, and config/audit access (customer listing/details and account listing/details are implemented for EMPLOYEE/ADMIN; customer approval, account opening, and account status updates are implemented for EMPLOYEE only).
+- Exact role/permission matrix (ADMIN vs EMPLOYEE) for reversals, reports, and config/audit access (customer listing/details and account listing/details are implemented for EMPLOYEE/ADMIN; customer approval, account opening, account status updates, deposits, and withdrawals are implemented for EMPLOYEE only; transfers are implemented for CUSTOMER only).
 - Whether PENDING/REJECTED customers can access any endpoint besides registration/login/me for status visibility (approved: may log in to view status; exact endpoint scope PROPOSED/TBD).
 - Suspension workflow/permissions (who can suspend/unsuspend); enforcement is approved (suspended cannot log in or use API).
-- Beneficiary requirement for transfers (schema supports beneficiaries; rule undecided).
+- Beneficiaries (schema supports them; implemented transfers do not require/use beneficiaries — any future mandatory-beneficiary rule remains undecided).
 - Reversal operational permissions and workflow details (reason required is approved; who/when/UX is TBD). Original-transaction post-reversal status change to `REVERSED` is approved; original financial fields and original journal entry remain unchanged.
-- Idempotency mechanism for financial operations (`Idempotency-Key` header PROPOSED) and conflict/replay behavior.
-- Money JSON format (`"10.00"` decimal string PROPOSED) and parsing rules.
+- Idempotency for deposits/withdrawals/transfers is implemented in code (required UUID `Idempotency-Key`; identical replay returns `200`, different request returns `409`); the mechanism for future financial endpoints (e.g., reversals) remains PROPOSED.
+- Money JSON format (`"10.00"` decimal string) and parsing rules are implemented for deposits/withdrawals/transfers; conventions for future endpoints remain PROPOSED.
 - Pagination/filter/sort conventions (PROPOSED).
 - Whether to normalize `GET /api/health` to the feature success envelope (TBD; current implementation differs).
 - Whether to expose accounting/journal endpoints and to whom.
 - Employee/admin creation flow (no public registration; admin bootstrap/process TBD).
-- Audit log write strategy: implemented for successful customer approval/rejection (`CUSTOMER_APPROVED`/`CUSTOMER_REJECTED`) and bank account opening/status updates (`ACCOUNT_OPENED`/`ACCOUNT_FROZEN`/`ACCOUNT_ACTIVATED`/`ACCOUNT_CLOSED`) in the same DB transaction as the primary write; write strategy for other operations remains PROPOSED; no public write endpoints.
-- Daily transfer limit basis is **UNDECIDED** (whether the 50,000 EGP limit applies to recipient amount, sender total debit, or another defined amount).
+- Audit log write strategy: implemented for successful customer approval/rejection (`CUSTOMER_APPROVED`/`CUSTOMER_REJECTED`), bank account opening/status updates (`ACCOUNT_OPENED`/`ACCOUNT_FROZEN`/`ACCOUNT_ACTIVATED`/`ACCOUNT_CLOSED`), and completed deposits/withdrawals/transfers (`DEPOSIT_COMPLETED`/`WITHDRAWAL_COMPLETED`/`TRANSFER_COMPLETED`) in the same DB transaction as the primary write; write strategy for other operations remains PROPOSED; no public write endpoints.
+- Daily transfer limit basis is implemented in code: the configured `transaction_limits` daily limit (currently 50,000 EGP) applies to successful transfers' total debit (`amount + fee_amount`) for the Africa/Cairo local calendar day.
 - Failed login-attempt logging is deferred. Financial-operation failure logging through `failed_attempts` is not yet implemented unless current source code proves otherwise.
 
 ## 8. Security/Authorization Notes

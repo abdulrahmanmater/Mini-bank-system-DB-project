@@ -306,6 +306,17 @@ const TRANSFER_AUDIT_SQL = `
   LIMIT 1
 `;
 
+const CANONICAL_DECIMAL_STRING_REGEX = /^(0|[1-9]\d*)\.\d{2}$/;
+const POSITIVE_BIGINT_STRING_REGEX = /^[1-9]\d*$/;
+const MAX_POSTGRES_BIGINT = 9223372036854775807n;
+
+const isValidPositiveBigIntString = (value: string): boolean => {
+  return (
+    POSITIVE_BIGINT_STRING_REGEX.test(value) &&
+    BigInt(value) <= MAX_POSTGRES_BIGINT
+  );
+};
+
 const parseTransferFingerprint = (
   details: unknown,
 ): TransferFingerprint | null => {
@@ -321,12 +332,19 @@ const parseTransferFingerprint = (
   }
 
   const requestedAmount = record.requested_amount;
-  if (typeof requestedAmount !== "string") {
+  if (
+    typeof requestedAmount !== "string" ||
+    !CANONICAL_DECIMAL_STRING_REGEX.test(requestedAmount)
+  ) {
     return null;
   }
 
   const requestedMinor = parseDecimalToMinor(requestedAmount);
-  if (requestedMinor === null || requestedMinor <= 0n) {
+  if (
+    requestedMinor === null ||
+    requestedMinor <= 0n ||
+    requestedMinor > MAX_MINOR_UNITS
+  ) {
     return null;
   }
 
@@ -334,21 +352,29 @@ const parseTransferFingerprint = (
   const destinationAccountId = record.destination_account_id;
   if (
     typeof sourceAccountId !== "string" ||
-    sourceAccountId.length === 0 ||
+    !isValidPositiveBigIntString(sourceAccountId) ||
     typeof destinationAccountId !== "string" ||
-    destinationAccountId.length === 0
+    !isValidPositiveBigIntString(destinationAccountId) ||
+    sourceAccountId === destinationAccountId
   ) {
     return null;
   }
 
   const description = record.description;
-  if (description !== null && typeof description !== "string") {
-    return null;
+  if (description !== null) {
+    if (
+      typeof description !== "string" ||
+      description.length === 0 ||
+      description.length > 255 ||
+      description.trim() !== description
+    ) {
+      return null;
+    }
   }
 
   return {
     amount_mode: amountMode,
-    requested_amount: formatMinorToDecimal(requestedMinor),
+    requested_amount: requestedAmount,
     source_account_id: sourceAccountId,
     destination_account_id: destinationAccountId,
     description: description as string | null,
@@ -1273,12 +1299,18 @@ const executeTransferTransaction = async (
           AND transaction_type_id = $2::bigint
           AND status = 'COMPLETED'
           AND created_at >= (
-            date_trunc('day', now() AT TIME ZONE 'Africa/Cairo')
+            date_trunc(
+              'day',
+              statement_timestamp() AT TIME ZONE 'Africa/Cairo'
+            )
             AT TIME ZONE 'Africa/Cairo'
           )
           AND created_at < (
             (
-              date_trunc('day', now() AT TIME ZONE 'Africa/Cairo')
+              date_trunc(
+                'day',
+                statement_timestamp() AT TIME ZONE 'Africa/Cairo'
+              )
               + INTERVAL '1 day'
             )
             AT TIME ZONE 'Africa/Cairo'
