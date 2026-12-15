@@ -2,9 +2,9 @@
 
 ## Current Phase
 
-**Phase 8 — Transaction Reversals (implemented and runtime-verified against a disposable PostgreSQL copy)**
+**Phase 9 — Beneficiary Management (implemented in code; source-verified)**
 
-The live PostgreSQL schema exists and is treated as frozen. The backend has a layered Express/TypeScript foundation and basic middleware/utilities, plus customer registration, login, logout, `GET /api/auth/me`, DB-session-validated authentication middleware, employee/admin customer listing and details endpoints, employee-only audited customer approval/rejection, employee-only audited bank account opening (`POST /api/accounts`), role-scoped bank account listing/details (`GET /api/accounts`, `GET /api/accounts/:account_id`), and employee-only audited bank account status updates (`PATCH /api/accounts/:account_id/status` for freeze/activate/close). Deposits, withdrawals, transfers, and transaction history are implemented in code; reversals (`POST /api/transactions/:transaction_id/reversal`) are implemented and runtime-verified against a disposable PostgreSQL copy (89/89 checks; see Section 15). Other remaining business feature endpoints are not implemented yet. Only `docs/DEVELOPMENT_STATUS.md` was updated for Phase 5.
+The live PostgreSQL schema exists and is treated as frozen. The backend has a layered Express/TypeScript foundation and basic middleware/utilities, plus customer registration, login, logout, `GET /api/auth/me`, DB-session-validated authentication middleware, employee/admin customer listing and details endpoints, employee-only audited customer approval/rejection, employee-only audited bank account opening (`POST /api/accounts`), role-scoped bank account listing/details (`GET /api/accounts`, `GET /api/accounts/:account_id`), and employee-only audited bank account status updates (`PATCH /api/accounts/:account_id/status` for freeze/activate/close). Deposits, withdrawals, transfers, transaction history, transaction reversals, and **beneficiary management** are implemented in code (source-verified; not runtime-verified against live PostgreSQL). Other remaining business feature endpoints are not implemented yet. Sections 6–14 below are historical per-phase records; Sections 1–5 and Section 15–16 describe the current status.
 
 ## 1. Completed and Verified
 
@@ -36,6 +36,10 @@ The live PostgreSQL schema exists and is treated as frozen. The backend has a la
 | Bank account listing (`GET /api/accounts`) | Implemented in code (not runtime-verified against DB) | Route protected by `auth` + `authorize(CUSTOMER, EMPLOYEE, ADMIN)`; `CUSTOMER` sees only own accounts (including closed) and is forbidden (`403`) from querying another `customer_id`; `EMPLOYEE`/`ADMIN` see all accounts with optional `customer_id`/`status`/`page`/`page_size`/`order` filters; no DB/runtime integration test executed |
 | Bank account details (`GET /api/accounts/:account_id`) | Implemented in code (not runtime-verified against DB) | Route protected by `auth` + `authorize(CUSTOMER, EMPLOYEE, ADMIN)`; validates positive BIGINT string `account_id`; returns safe account fields (`account_type` nested, `balance` decimal string) or `404`; enforces `CUSTOMER` ownership (`403` for other customers' accounts); no DB/runtime integration test executed |
 | Bank account status update (`PATCH /api/accounts/:account_id/status`) | Implemented in code (not runtime-verified against DB) | Route protected by `auth` + `authorize(EMPLOYEE)` (`ADMIN`/`CUSTOMER` forbidden); strict body accepts `status` (`ACTIVE`/`FROZEN`/`CLOSED`); locks `bank_accounts` row (`FOR UPDATE OF ba`) in one transaction; enforces allowed transitions (`ACTIVE`↔`FROZEN`, `ACTIVE`/`FROZEN`→`CLOSED`; rejects `CLOSED`→any and same-status transitions with `409`); closing verifies `balance = 0` and no `PENDING` transactions and sets `closed_at = CURRENT_TIMESTAMP`; inserts `audit_logs` (`ACCOUNT_FROZEN`/`ACCOUNT_ACTIVATED`/`ACCOUNT_CLOSED`, `BANK_ACCOUNTS`) in the same transaction; no DB/runtime integration test executed |
+| Deposits and withdrawals (`POST /api/transactions/deposits`, `POST /api/transactions/withdrawals`) | Implemented in code (source-verified; not runtime-verified against live PostgreSQL) | `EMPLOYEE` only; DB transaction with account `FOR UPDATE` (`FOR SHARE` owner lock for withdrawals), `ACTIVE` account/owner checks, BigInt minor-unit money, configured fees read from `fees` inside the transaction, balanced journal entry, and atomic `audit_logs` (`DEPOSIT_COMPLETED`/`WITHDRAWAL_COMPLETED`); required `Idempotency-Key` |
+| Transfers (`POST /api/transactions/transfers`) | Implemented in code (source-verified; not runtime-verified against live PostgreSQL) | `CUSTOMER` only; both amount modes (`RECIPIENT_AMOUNT`/`TOTAL_DEBIT`), configured fee + daily limit read inside the transaction, both accounts locked `FOR UPDATE` in ascending `account_id` order, balanced journal (incl. transfer fee revenue), atomic `TRANSFER_COMPLETED` audit with request fingerprint in `details`; required `Idempotency-Key` |
+| Transaction history and details (`GET /api/transactions`, `GET /api/transactions/:transaction_id`) | Implemented in code; runtime-verified against a disposable PostgreSQL copy (not live PostgreSQL) | All roles may read; `CUSTOMER` forced server-side to own-account transactions (identical SQL predicate in count/page queries), inaccessible details return `404`, actor IDs shown only to `EMPLOYEE`/`ADMIN`; never exposes idempotency keys, audit, or journal data (see `docs/MASTER_CONTEXT.md`) |
+| Double-entry journal posting, fees/daily limits, idempotency (financial operations) | Implemented in code (source-verified; reversal journals runtime-verified on the disposable copy) | Balanced journal entries/lines are built and validated in the backend before insertion (DB does not enforce debit = credit); fees (`fees`) and the transfer daily limit (`transaction_limits`) are resolved inside each transaction; required UUID `Idempotency-Key` with replay `200` / conflict `409` handling for deposits, withdrawals, transfers, and reversals |
 | Transaction reversal (`POST /api/transactions/:transaction_id/reversal`) | Implemented and runtime-verified (disposable PostgreSQL copy) | Route protected by `auth` + `authorize(EMPLOYEE)` (`ADMIN`/`CUSTOMER` forbidden); strict `{reason}` body (trimmed, 1–255 chars); required UUID `Idempotency-Key`; full reversal only of `COMPLETED` DEPOSIT/WITHDRAWAL/TRANSFER, at most once, never of a `REVERSAL`; locks original transaction (`FOR UPDATE`), owner users (`FOR SHARE` ascending), and affected accounts (`FOR UPDATE` ascending); creates `REVERSAL` transaction + mirrored balanced journal (original fee refunded) + conditional original flip to `REVERSED` + `TRANSACTION_REVERSED` audit atomically. Runtime verification against a disposable copy: 89/89 checks passed (see Section 15); original database unchanged |
 | TypeScript compilation | Passes (latest check) | `.\node_modules\.bin\tsc.cmd --noEmit` exit 0 |
 | Production build | Passes (latest check) | `cmd /c npm run build` exit 0 |
@@ -45,27 +49,24 @@ The live PostgreSQL schema exists and is treated as frozen. The backend has a la
 
 | Area | Status | Notes |
 | --- | --- | --- |
-| Layered architecture | Partially implemented | Structure exists; authentication, customer, and bank account opening/read modules are implemented; remaining feature modules stay placeholders |
+| Layered architecture | Partially implemented | Structure exists; authentication, customer, bank account, transaction (deposits/withdrawals/transfers/history/reversals), and **beneficiary management** modules are implemented; remaining feature modules (e.g. `users.*`) stay placeholders |
 | Auth foundation | Partially implemented | JWT/password utilities, customer registration, login, logout, `GET /api/auth/me`, and DB-session-backed auth middleware exist; session activity updates and employee/admin creation are not implemented |
 | Customer management | Partially implemented | Employee/admin customer listing and details endpoints and employee-only audited approval/rejection exist; other customer operations are not implemented |
 | Bank accounts | Implemented in code (not runtime-verified against DB) | Employee-only audited account opening (`POST /api/accounts`), role-scoped listing/details (`GET /api/accounts`, `GET /api/accounts/:account_id`), and employee-only audited status updates (`PATCH /api/accounts/:account_id/status` for freeze/activate/close) are implemented in code |
-| Audit logging | Partially implemented | Successful customer approval/rejection, bank account opening, bank account status updates, and completed reversals (`TRANSACTION_REVERSED`) write `audit_logs` atomically with their primary writes; other operations do not yet write audit logs |
+| Audit logging | Partially implemented | Successful customer approval/rejection, bank account opening/status updates, and completed deposits/withdrawals/transfers/reversals (`DEPOSIT_COMPLETED`/`WITHDRAWAL_COMPLETED`/`TRANSFER_COMPLETED`/`TRANSACTION_REVERSED`) write `audit_logs` atomically with their primary writes; other operations do not yet write audit logs |
 | Error handling | Partially implemented | Active global handler exists; `src/middlewares/error.middleware.ts` and `src/errors/error-codes.ts` are empty placeholders |
-| API contract | Partially implemented | Health/error shapes exist; registration, login, logout, `GET /api/auth/me`, customer endpoints, and bank account endpoints use `{status:"success",data}`; no finalized envelope/versioning decision |
-| Validation | Partially implemented | Generic Zod middleware exists; auth, customer, and bank account schemas exist; other feature schemas not implemented |
+| API contract | Partially implemented | Health/error shapes exist; registration, login, logout, `GET /api/auth/me`, customer, bank account, and transaction endpoints use `{status:"success",data}`; no finalized envelope/versioning decision |
+| Validation | Partially implemented | Generic Zod middleware exists; auth, customer, bank account, and transaction schemas exist; other feature schemas not implemented |
 
 ## 3. Not Implemented
 
 - Authentication features beyond customer registration, login, logout, and `GET /api/auth/me` (no refresh-token flow)
 - User/customer/employee management endpoints (beyond customer self-registration, customer listing, customer details, and customer approval/rejection)
-- Deposit/withdrawal/transfer endpoints
-- Ledger/journal posting logic
-- Fee/limit enforcement logic
-- Audit logging beyond customer approval/rejection, bank account opening, and bank account status updates
+- Audit-log read endpoint
 - Failed-attempt logging implementation
 - Session management beyond login/logout persistence and request validation (last-activity updates)
-- Beneficiaries endpoints
-- Idempotency handling
+- Fee/limit administration endpoints (enforcement inside financial transactions is implemented)
+- Reports and journal-entry read endpoints
 - Automated tests / test framework
 - Migrations / reproducible schema setup / seeds
 - CI/lint/format pipeline
@@ -76,7 +77,7 @@ The live PostgreSQL schema exists and is treated as frozen. The backend has a la
 - **DB transaction-shape enforcement gap:** `validate_transaction_consistency()` exists but is not trigger-attached.
 - **No reproducible DB setup in repo:** no migrations/DDL/seed files.
 - **No automated tests:** `npm test` is a stub.
-- **Environment/docs mismatch:** `.env.example` uses `DB_NAME=mini_bank`, verified DB is `mini_bank_system`.
+- **Environment/docs mismatch (resolved):** `.env.example` now uses `DB_NAME=mini_bank_system`, matching the verified live database name (corrected in the focused maintenance pass).
 - **Registration not runtime-verified against live DB:** implementation compiles, but no DB-connected execution/integration test was run.
 - **Login not runtime-verified against live DB:** implementation compiles and builds, but no DB-connected execution/integration test was run.
 - **`GET /api/auth/me` not runtime-verified against live DB:** implementation compiles and builds, but no DB-connected execution/integration test was run.
@@ -86,16 +87,18 @@ The live PostgreSQL schema exists and is treated as frozen. The backend has a la
 - **Customer approval/rejection not runtime-verified against live DB:** implementation compiles and builds, but no DB-connected execution/integration test was run.
 - **Customer approval audit logging not runtime-verified against live DB:** transactional update + `audit_logs` insert compiles and builds, but no DB-connected execution/integration test was run.
 - **Bank account endpoints not runtime-verified against live DB:** `POST /api/accounts`, `GET /api/accounts`, `GET /api/accounts/:account_id`, and `PATCH /api/accounts/:account_id/status` compile and build, but no DB-connected execution/integration test was run.
+- **Deposits/withdrawals/transfers not runtime-verified against live DB:** `POST /api/transactions/deposits`, `POST /api/transactions/withdrawals`, and `POST /api/transactions/transfers` (including journal posting, fee/daily-limit enforcement, and idempotency) are source-verified in code only; transaction history/details (`GET /api/transactions`, `GET /api/transactions/:transaction_id`) were runtime-verified against a disposable copy (see `docs/MASTER_CONTEXT.md`), not live PostgreSQL.
 - **Transaction reversals runtime-verified against a disposable copy only:** `POST /api/transactions/:transaction_id/reversal` passed 89/89 runtime checks against a disposable PostgreSQL clone; the original database was not used for tests and was verified unchanged afterward (see Section 15).
-- **Limited protected-endpoint coverage:** protected endpoints are `GET /api/auth/me`, `GET /api/customers`, `GET /api/customers/:customer_id`, `PATCH /api/customers/:customer_id/approval`, `POST /api/accounts`, `GET /api/accounts`, `GET /api/accounts/:account_id`, and `PATCH /api/accounts/:account_id/status`; logout verifies the JWT independently for idempotency, and `sessions.last_activity_at` updates remain PROPOSED (no DB trigger).
-- **Doc synchronization:** `AGENTS.md` and `docs/` were synchronized through Phase 5 (Bank Accounts) to describe implemented customer management and bank account endpoints and their transactional audit logging; remaining endpoints/operations stay marked Planned/PROPOSED. (No code or DB changes were made by the docs sync.)
+- **Limited protected-endpoint coverage:** protected endpoints are `GET /api/auth/me`, `GET /api/customers`, `GET /api/customers/:customer_id`, `PATCH /api/customers/:customer_id/approval`, `POST /api/accounts`, `GET /api/accounts`, `GET /api/accounts/:account_id`, `PATCH /api/accounts/:account_id/status`, `POST /api/transactions/deposits`, `POST /api/transactions/withdrawals`, `POST /api/transactions/transfers`, `POST /api/transactions/:transaction_id/reversal`, `GET /api/transactions`, and `GET /api/transactions/:transaction_id` (logout verifies the JWT independently for idempotency, and `sessions.last_activity_at` updates remain PROPOSED — no DB trigger).
+- **Doc synchronization:** `AGENTS.md` and `docs/` were synchronized through Phase 8 (reversals, runtime-verified on a disposable copy) and this roadmap/status synchronization; endpoints/operations beyond the implemented set stay marked Planned/PROPOSED. (No code or DB changes were made by these docs syncs.)
 
 ## 5. Next Recommended Steps
 
-1. Evaluate and implement `sessions.last_activity_at` updates if approved (no DB trigger).
-2. Finalize minimal API contract (response envelope, error format, auth transport confirmation, session/JWT relationship).
-3. Add repository/service patterns only as needed for the next slice (no overengineering); ensure future financial operations lock affected `bank_accounts` rows (`SELECT ... FOR UPDATE`) and verify `status = 'ACTIVE'` inside the transaction.
-4. Add tests/framework only when approved; until then, report manual verification honestly.
+1. **Completed in code:** Phase 9 Beneficiaries (`POST /api/beneficiaries`, `GET /api/beneficiaries`, `GET /api/beneficiaries/:beneficiary_id`, `PATCH /api/beneficiaries/:beneficiary_id`, `DELETE /api/beneficiaries/:beneficiary_id`) with CUSTOMER-only ownership checks, self-beneficiary prevention, and duplicate handling; not runtime-verified against live PostgreSQL.
+2. Evaluate and implement `sessions.last_activity_at` updates if approved (no DB trigger).
+3. Finalize minimal API contract (response envelope, error format, auth transport confirmation, session/JWT relationship).
+4. Add repository/service patterns only as needed for the next slice (no overengineering); ensure future financial operations lock affected `bank_accounts` rows (`SELECT ... FOR UPDATE`) and verify `status = 'ACTIVE'` inside the transaction.
+5. Add tests/framework only when approved; until then, report manual verification honestly. No permanent automated test suite exists (`npm test` is a stub); Phase 8 reversal verification was a temporary disposable-database harness (89/89), not a permanent suite.
 
 ## 6. Login Implementation (this task)
 
@@ -232,4 +235,20 @@ The live PostgreSQL schema exists and is treated as frozen. The backend has a la
 - **Idempotency/concurrency verified:** identical replay `201` → `200` with exactly one reversal; same-key different request and different-key second reversal → `409`; five concurrent same-key requests produced one `201` + four `200` replays; four concurrent different-key reversals produced one `201` + three `409`; reversal-vs-withdrawal and freeze-vs-reversal races each ended in one coherent state with no negative or partial balances.
 - **Atomicity/failure verified:** eligibility, fee-config, overflow, and insufficient-balance failures (`409`) and an injected inactive-ledger failure (`500`) left no partial balance updates, reversal transactions, journal entries, audit records, or original-status changes; the same reversal succeeded after the injected condition was restored.
 - **Independent SQL consistency verified:** no unbalanced journals, no original with more than one reversal, no reversal missing its journal or audit, no duplicate idempotency keys, no zero-value journal lines, and all fixture balances agree with the Customer Deposits ledger.
-- **Remaining limitations:** verification ran against a disposable clone only (by design); `npm test` remains a stub and no automated test suite exists; later phases (beneficiaries, fees/limits administration, reports, audit-log reads, etc.) remain unimplemented and are not marked complete here.
+- **Remaining limitations:** verification ran against a disposable clone only (by design); `npm test` remains a stub and no automated test suite exists; later phases (fees/limits administration, reports, audit-log reads, etc.) remain unimplemented and are not marked complete here.
+
+## 16. Beneficiary Management Implementation (Phase 9)
+
+- **Status:** `POST /api/beneficiaries`, `GET /api/beneficiaries`, `GET /api/beneficiaries/:beneficiary_id`, `PATCH /api/beneficiaries/:beneficiary_id`, `DELETE /api/beneficiaries/:beneficiary_id` are implemented in code; not runtime-verified against live PostgreSQL.
+- **Files changed:** `src/validators/beneficiaries.validator.ts` (new), `src/repositories/beneficiaries.repository.ts` (new), `src/services/beneficiaries.service.ts` (new), `src/controllers/beneficiaries.controller.ts` (new), `src/routes/beneficiaries.routes.ts` (new), `src/routes/index.ts`, plus documentation (`docs/API_CONTRACT.md`, `docs/API_ENDPOINTS.md`, `docs/BUSINESS_RULES.md`, `docs/DEVELOPMENT_PLAN.md`, `docs/DEVELOPMENT_STATUS.md`).
+- **Authorization/validation:** CUSTOMER only (`EMPLOYEE`/`ADMIN` → `403`); ownership enforced for all operations (`403` for another customer's beneficiary); suspended users blocked by auth middleware.
+- **Create (`POST /api/beneficiaries`):** body accepts `beneficiary_account_id` (required, positive BIGINT string) and optional `nickname` (max 50 chars). Validates: beneficiary account exists and is ACTIVE; not the requesting customer's own account (self-beneficiary prevention); not already saved as a beneficiary (DB unique constraint `beneficiaries_unique_per_customer` returns `409`). Returns `201` with beneficiary details including beneficiary customer name/ID and account number.
+- **List (`GET /api/beneficiaries`):** paginated (default page 1, page_size 20, max 100), sorted by `created_at` desc. Returns `beneficiary_account_number` for convenience; does not expose beneficiary customer PII beyond account number in list view.
+- **Get (`GET /api/beneficiaries/:beneficiary_id`):** returns full details including beneficiary customer name and ID for display context. Owner-only access (`403` for another customer's beneficiary).
+- **Update (`PATCH /api/beneficiaries/:beneficiary_id`):** only `nickname` can be updated (max 50 chars or `null` to clear); at least one field required; owner-only access.
+- **Delete (`DELETE /api/beneficiaries/:beneficiary_id`):** owner-only access; returns `200` with success message.
+- **Business rules enforced:** beneficiaries are optional for transfers (approved decision; see `docs/BUSINESS_RULES.md` §8); beneficiary operations never execute financial transactions; existing transfer rules unchanged.
+- **Database impact:** reads/writes `beneficiaries`, `bank_accounts`, `customers`, `users` (joins for response); single-statement operations with ownership WHERE clauses; no explicit transactions needed for single-row operations; referential integrity enforced by FKs.
+- **Verified:** TypeScript typecheck (`.\node_modules\.bin\tsc.cmd --noEmit`) exit 0; production build (`cmd /c npm run build`) exit 0; `git diff --check` exit 0; source review of route mounting, middleware, validation, SQL parameterization, and response fields.
+- **Not verified:** no runtime DB execution/integration test was performed; `npm test` remains a stub.
+- **Remaining limitations:** not runtime-verified against live PostgreSQL; no audit logging for beneficiary operations (current scope).

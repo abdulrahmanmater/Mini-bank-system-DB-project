@@ -120,8 +120,23 @@ General rules:
 - The sender pays the fee in addition to the transfer amount.
 - The daily transfer limit is 50,000 EGP.
 - Transfers must be processed atomically.
+- Saved beneficiaries are **optional** for transfers. Customers can transfer directly using an account number without saving a beneficiary. Saved beneficiaries are only for convenience when making future transfers.
+- Adding, editing, or deleting a beneficiary must never execute a financial transaction.
+- Existing transfer rules must remain unchanged: account validation, fees, daily limits, amount modes, journal entries, and idempotency.
 
-Whether a saved beneficiary is mandatory for a transfer is not yet decided.
+## 8.1 Beneficiaries
+
+- Beneficiaries are **optional** for customers. Customers can transfer directly using an account number without saving a beneficiary.
+- Saved beneficiaries are only for convenience when making future transfers.
+- Adding, editing, or deleting a beneficiary must never execute a financial transaction.
+- CUSTOMER can manage only their own beneficiaries.
+- EMPLOYEE and ADMIN must not manage customer beneficiaries.
+- A customer must not read, update, or delete another customer's beneficiary.
+- Beneficiary accounts must exist and be ACTIVE.
+- A customer cannot add their own account as a beneficiary (self-referential).
+- Duplicate beneficiary entries for the same customer-account pair are prevented by a database unique constraint.
+- The `nickname` field is optional and can be up to 50 characters.
+- Beneficiary management endpoints: create, list, retrieve, update (nickname only), and delete.
 
 ## 9. Reversals
 
@@ -176,7 +191,6 @@ The backend is responsible for enforcing journal balance because the current dat
 
 Do not invent answers for these questions:
 
-- Are beneficiaries mandatory for transfers?
 - What is the exact ADMIN permission matrix?
 - Suspension behavior for account owners during reversals is defined in §9 (affected owners must be `ACTIVE`); a general suspension workflow/permissions remains undecided.
 - Which other operations require employee approval or processing remains to be finalized (reversals require none beyond the acting employee; see §9).

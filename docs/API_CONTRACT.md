@@ -1404,6 +1404,338 @@ Example:
 
 ---
 
+## C-18 POST /api/beneficiaries
+
+### A. Endpoint Information
+
+- **Method/URL:** `POST /api/beneficiaries`
+- **Description:** Create a beneficiary for the authenticated customer.
+- **Auth:** Yes.
+- **Authorization:** CUSTOMER only (EMPLOYEE/ADMIN forbidden).
+- **Status:** Implemented.
+- **Status codes:** 201, 400, 401, 403, 404, 409, 500.
+
+### B. Request
+
+Headers: `Authorization: Bearer <token>`
+
+Body (strict; extra fields rejected with `400`):
+| Field | Type | Required | Validation / Notes |
+|---|---|---:|---|
+| `beneficiary_account_id` | string BIGINT | yes | Target account to save as beneficiary; must exist and be ACTIVE |
+| `nickname` | string | no | Optional display name; max 50 chars; trimmed, empty string becomes `NULL` |
+
+Example:
+
+```json
+{
+  "beneficiary_account_id": "77",
+  "nickname": "Rent recipient"
+}
+```
+
+### C. Successful Response (201)
+
+```json
+{
+  "status": "success",
+  "data": {
+    "beneficiary": {
+      "beneficiary_id": "15",
+      "customer_id": "123",
+      "beneficiary_account_id": "77",
+      "beneficiary_account_number": "1234567890123456",
+      "nickname": "Rent recipient",
+      "created_at": "2026-12-15T12:30:00.000Z",
+      "beneficiary_customer_id": "456",
+      "beneficiary_customer_name": "John Doe"
+    }
+  }
+}
+```
+
+### D. Errors
+
+- 400 invalid body (bad `beneficiary_account_id` format, `nickname` too long, extra fields).
+- 401 unauthorized (missing/invalid/expired JWT or DB session).
+- 403 forbidden (role is not CUSTOMER, suspended user).
+- 404 not found (beneficiary account does not exist, or beneficiary account's customer not found).
+- 409 conflict: beneficiary account is not ACTIVE; beneficiary account belongs to the requesting customer (self-beneficiary); this account is already saved as a beneficiary for this customer.
+- 500 internal server error.
+
+### E. Business Rules
+
+- CUSTOMER only; EMPLOYEE/ADMIN forbidden (`403`).
+- Beneficiary account must exist and be ACTIVE.
+- Cannot add your own account as a beneficiary (self-referential check against `bank_accounts.customer_id`).
+- Duplicate beneficiary for the same customer-account pair returns `409` (DB unique constraint `beneficiaries_unique_per_customer`).
+- `nickname` is optional, max 50 characters.
+- Adding a beneficiary does not execute any financial transaction.
+- No audit logging for beneficiary operations (current scope).
+
+### F. Database Impact
+
+- Reads: `customers` (ownership), `bank_accounts` (account existence, status, ownership), `customers` (beneficiary customer name).
+- Inserts: `beneficiaries`.
+- Transaction: single-statement insert (no explicit `BEGIN`/`COMMIT` needed for single-row insert; referential integrity enforced by FKs).
+
+---
+
+## C-19 GET /api/beneficiaries
+
+### A. Endpoint Information
+
+- **Method/URL:** `GET /api/beneficiaries`
+- **Description:** List the authenticated customer's beneficiaries.
+- **Auth:** Yes.
+- **Authorization:** CUSTOMER only (EMPLOYEE/ADMIN forbidden).
+- **Status:** Implemented.
+- **Status codes:** 200, 400, 401, 403, 500.
+
+### B. Request
+
+Headers: `Authorization: Bearer <token>`
+
+Query params (all optional, validated):
+| Param | Type | Notes |
+|---|---|---|
+| `page` | int | default 1, minimum 1 |
+| `page_size` | int | default 20, range 1..100 |
+| `sort` | string | `created_at` only (default) |
+| `order` | string | `desc` (default) \| `asc` |
+
+### C. Successful Response (200)
+
+```json
+{
+  "status": "success",
+  "data": {
+    "items": [
+      {
+        "beneficiary_id": "15",
+        "customer_id": "123",
+        "beneficiary_account_id": "77",
+        "beneficiary_account_number": "1234567890123456",
+        "nickname": "Rent recipient",
+        "created_at": "2026-12-15T12:30:00.000Z"
+      }
+    ],
+    "pagination": {
+      "page": 1,
+      "page_size": 20,
+      "total_items": 1,
+      "total_pages": 1
+    }
+  }
+}
+```
+
+Note: `total_pages` is `0` when `total_items` is `0`.
+
+### D. Errors
+
+- 400 invalid query (bad pagination/sort/order values).
+- 401 unauthorized.
+- 403 forbidden (role is not CUSTOMER, suspended user).
+- 500 internal server error.
+
+### E. Business Rules
+
+- CUSTOMER only; EMPLOYEE/ADMIN forbidden (`403`).
+- Returns only the authenticated customer's own beneficiaries.
+- Includes `beneficiary_account_number` for convenience; does not expose beneficiary customer PII beyond the account number in list view.
+
+### F. Database Impact
+
+- Reads: `beneficiaries`, `bank_accounts` (join for `account_number`).
+- Writes: none. Transaction/locking: none (read-only).
+
+---
+
+## C-20 GET /api/beneficiaries/:beneficiary_id
+
+### A. Endpoint Information
+
+- **Method/URL:** `GET /api/beneficiaries/:beneficiary_id`
+- **Description:** Get beneficiary details by ID.
+- **Auth:** Yes.
+- **Authorization:** CUSTOMER only (EMPLOYEE/ADMIN forbidden); owner only.
+- **Status:** Implemented.
+- **Status codes:** 200, 400, 401, 403, 404, 500.
+
+### B. Request
+
+Headers: `Authorization: Bearer <token>`
+
+Path: `beneficiary_id` (positive PostgreSQL BIGINT string; malformed/overflowing values return `400`).
+
+### C. Successful Response (200)
+
+```json
+{
+  "status": "success",
+  "data": {
+    "beneficiary": {
+      "beneficiary_id": "15",
+      "customer_id": "123",
+      "beneficiary_account_id": "77",
+      "beneficiary_account_number": "1234567890123456",
+      "nickname": "Rent recipient",
+      "created_at": "2026-12-15T12:30:00.000Z",
+      "beneficiary_customer_id": "456",
+      "beneficiary_customer_name": "John Doe"
+    }
+  }
+}
+```
+
+### D. Errors
+
+- 400 invalid id format/overflow.
+- 401 unauthorized.
+- 403 forbidden (role is not CUSTOMER, suspended user, or beneficiary belongs to another customer).
+- 404 beneficiary not found.
+- 500 internal server error.
+
+### E. Business Rules
+
+- CUSTOMER only; owner only (`403` for another customer's beneficiary).
+- Includes beneficiary customer name and ID for display context.
+
+### F. Database Impact
+
+- Reads: `beneficiaries`, `bank_accounts`, `customers`, `users` (joins).
+- Writes: none.
+
+---
+
+## C-21 PATCH /api/beneficiaries/:beneficiary_id
+
+### A. Endpoint Information
+
+- **Method/URL:** `PATCH /api/beneficiaries/:beneficiary_id`
+- **Description:** Update beneficiary details (nickname only).
+- **Auth:** Yes.
+- **Authorization:** CUSTOMER only (EMPLOYEE/ADMIN forbidden); owner only.
+- **Status:** Implemented.
+- **Status codes:** 200, 400, 401, 403, 404, 500.
+
+### B. Request
+
+Headers: `Authorization: Bearer <token>`
+
+Path: `beneficiary_id` (positive PostgreSQL BIGINT string).
+
+Body (strict; extra fields rejected with `400`; at least one field required):
+| Field | Type | Required | Validation / Notes |
+|---|---|---:|---|
+| `nickname` | string or null | yes* | Max 50 chars; `null` or empty string clears the nickname; trimmed; at least one field must be provided |
+
+Example (set nickname):
+
+```json
+{ "nickname": "Updated nickname" }
+```
+
+Example (clear nickname):
+
+```json
+{ "nickname": null }
+```
+
+### C. Successful Response (200)
+
+```json
+{
+  "status": "success",
+  "data": {
+    "beneficiary": {
+      "beneficiary_id": "15",
+      "customer_id": "123",
+      "beneficiary_account_id": "77",
+      "beneficiary_account_number": "1234567890123456",
+      "nickname": "Updated nickname",
+      "created_at": "2026-12-15T12:30:00.000Z",
+      "beneficiary_customer_id": "456",
+      "beneficiary_customer_name": "John Doe"
+    }
+  }
+}
+```
+
+### D. Errors
+
+- 400 invalid id, invalid body (nickname too long, empty body, extra fields).
+- 401 unauthorized.
+- 403 forbidden (role is not CUSTOMER, suspended user, or beneficiary belongs to another customer).
+- 404 beneficiary not found.
+- 500 internal server error.
+
+### E. Business Rules
+
+- CUSTOMER only; owner only (`403` for another customer's beneficiary).
+- Only `nickname` can be updated (up to 50 chars or `null` to clear).
+- Updating a beneficiary does not execute any financial transaction.
+
+### F. Database Impact
+
+- Reads/locks: `beneficiaries` (ownership check), `bank_accounts`, `customers`, `users` (joins for response).
+- Updates: `beneficiaries.nickname`.
+- Transaction: single-statement update (no explicit `BEGIN`/`COMMIT` needed for single-row update with ownership WHERE clause).
+
+---
+
+## C-22 DELETE /api/beneficiaries/:beneficiary_id
+
+### A. Endpoint Information
+
+- **Method/URL:** `DELETE /api/beneficiaries/:beneficiary_id`
+- **Description:** Delete a beneficiary.
+- **Auth:** Yes.
+- **Authorization:** CUSTOMER only (EMPLOYEE/ADMIN forbidden); owner only.
+- **Status:** Implemented.
+- **Status codes:** 200, 400, 401, 403, 404, 500.
+
+### B. Request
+
+Headers: `Authorization: Bearer <token>`
+
+Path: `beneficiary_id` (positive PostgreSQL BIGINT string).
+
+Body: none.
+
+### C. Successful Response (200)
+
+```json
+{
+  "status": "success",
+  "data": {
+    "message": "Beneficiary deleted successfully"
+  }
+}
+```
+
+### D. Errors
+
+- 400 invalid id format/overflow.
+- 401 unauthorized.
+- 403 forbidden (role is not CUSTOMER, suspended user, or beneficiary belongs to another customer).
+- 404 beneficiary not found.
+- 500 internal server error.
+
+### E. Business Rules
+
+- CUSTOMER only; owner only (`403` for another customer's beneficiary).
+- Deleting a beneficiary does not execute any financial transaction.
+
+### F. Database Impact
+
+- Reads/locks: `beneficiaries` (ownership check).
+- Deletes: `beneficiaries` row.
+- Transaction: single-statement delete (no explicit `BEGIN`/`COMMIT` needed for single-row delete with ownership WHERE clause).
+
+---
+
 ## 4. Proposed Contracts for Selected Additional Endpoints (summary)
 
 ### A-01 POST /api/transactions/:transaction_id/reversal (Implemented in code — see C-17)
@@ -1418,22 +1750,25 @@ Example:
 - Convenience endpoint scoped to one account; must use same authorization/filtering semantics as C-15 to avoid duplication/divergence. If implemented, C-15 may remain the general query endpoint.
 - **Phase 7 decision:** not implemented; the C-15 `account_id` filter (source-or-destination match) is the approved mechanism for account-scoped history.
 
-### A-03 GET /api/beneficiaries (Planned)
+### A-03 GET /api/beneficiaries (Implemented — see C-19)
 
 - CUSTOMER lists own beneficiaries.
-- Reads: `beneficiaries`, `bank_accounts`, `customers`.
+- Reads: `beneficiaries`, `bank_accounts`.
+- Full contract in C-19 above (CUSTOMER only; pagination; no actor IDs; implemented).
 
-### A-04 POST /api/beneficiaries (Planned)
+### A-04 POST /api/beneficiaries (Implemented — see C-18)
 
 - CUSTOMER creates beneficiary for own profile.
-- Body (PROPOSED): `beneficiary_account_id` (string BIGINT, required), `nickname` (string, optional).
-- Rules: own approved customer context (TBD), no self-beneficiary (PROPOSED), unique per customer/account (DB unique), beneficiary account must exist.
+- Body: `beneficiary_account_id` (string BIGINT, required), `nickname` (string, optional, max 50 chars).
+- Rules: beneficiary account must exist and be ACTIVE; no self-beneficiary; unique per customer/account (DB unique constraint `beneficiaries_unique_per_customer`).
 - DB: read customer/account; insert `beneficiaries`.
+- Full contract in C-18 above (CUSTOMER only; `201` created; implemented).
 
-### A-05 DELETE /api/beneficiaries/:beneficiary_id (Planned)
+### A-05 DELETE /api/beneficiaries/:beneficiary_id (Implemented — see C-22)
 
 - CUSTOMER deletes own beneficiary only.
 - DB: read/verify ownership; delete `beneficiaries` row.
+- Full contract in C-22 above (CUSTOMER only; `200` success; implemented).
 
 ### A-06 GET /api/fees (Planned)
 
