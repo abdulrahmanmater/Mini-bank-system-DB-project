@@ -76,6 +76,7 @@ export const globalErrorHandler = (
         users_email_key: "Email already exists",
         users_phone_key: "Phone number already exists",
         customers_national_id_key: "National ID already exists",
+        employees_employee_number_key: "Employee number already exists",
       };
 
       const message = err.constraint

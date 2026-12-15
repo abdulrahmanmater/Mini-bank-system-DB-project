@@ -26,6 +26,16 @@ Rules:
 - An EMPLOYEE or ADMIN must have an employee record.
 - User creation and subtype creation must succeed or fail together.
 
+Employee/admin management rules (approved Phase 10 decisions D1–D10; implemented and runtime-verified against a disposable PostgreSQL copy on 2026-12-15, 54/54 checks; the live database was not used for testing):
+
+- **Creation (`POST /api/employees`, ADMIN only):** an `ADMIN` may create both `EMPLOYEE` and `ADMIN` accounts; `EMPLOYEE`/`CUSTOMER` are forbidden. `users` (role from the strict `EMPLOYEE|ADMIN` enum, `status` forced server-side to `ACTIVE`, bcrypt-hashed password with the register-customer policy) and `employees` (`employee_number`, `job_title`, `hire_date`) are created in one transaction because of the deferred subtype triggers. No login session is created. Duplicate email/phone/`employee_number` returns `409` with no partial rows.
+- **Bootstrap exception:** the first `ADMIN` remains a manual, atomic `users` + `employees` database operation. There is no bootstrap/seed endpoint or environment backdoor, and no public employee registration.
+- **Listing/details:** listing is `ADMIN`-only (paginated, `role`/`status` filters, deterministic `users.created_at` ordering). Details are `ADMIN` (any employee) or self only; `CUSTOMER` and other employees are forbidden; a customer/nonexistent ID returns `404`.
+- **Profile updates:** strict body with at least one field. Self-update accepts only `full_name` and `phone`; `ADMIN` may additionally update `job_title` and `hire_date`. `role`, `status`, `password`/`password_hash`, `user_id`, `email`, and `employee_number` (immutable after creation) are rejected. `users.updated_at` is set by the backend on users-field changes (no DB trigger exists).
+- **Suspension/reactivation (`PATCH /api/employees/:employee_id/status`, ADMIN only):** accepts only `ACTIVE`/`SUSPENDED`. Self-suspension is forbidden (`409`), same-status transitions return `409`, and the last `ACTIVE` `ADMIN` can never be suspended — the transaction locks all `ACTIVE` ADMIN `users` rows `FOR UPDATE` in ascending `user_id` order before locking the target (concurrency-safe; unread/`COUNT(*)`-only checks are not used). On suspension the target's session row is deleted in the same transaction, so the old token stops working immediately and login returns `403` while suspended; reactivation creates no session, so a fresh login is required. Employee records are suspended, never hard-deleted (existing `RESTRICT` FKs would block deleting staff who acted, and history must be preserved).
+- **Excluded:** hard deletion, role promotion/demotion, password change/reset, and public registration have no endpoints in Phase 10.
+- **Audit:** successful creation/update/suspension/reactivation write `audit_logs` rows (`entity_type = 'EMPLOYEES'`, actions `EMPLOYEE_CREATED`/`EMPLOYEE_UPDATED`/`EMPLOYEE_SUSPENDED`/`EMPLOYEE_REACTIVATED`) in the same transaction as the primary write; failed `400`/`403`/`404`/`409` paths write no audit row and leave no partial changes; audit `details` never contain passwords or password hashes.
+
 ## 3. Customer Registration and Approval
 
 Customer approval statuses:
@@ -191,8 +201,8 @@ The backend is responsible for enforcing journal balance because the current dat
 
 Do not invent answers for these questions:
 
-- What is the exact ADMIN permission matrix?
-- Suspension behavior for account owners during reversals is defined in §9 (affected owners must be `ACTIVE`); a general suspension workflow/permissions remains undecided.
+- What is the exact ADMIN permission matrix? (Partially resolved in Phase 10 for employee management — see §2: ADMIN-only creation/listing/suspension, ADMIN-or-self details/updates; reports/config/audit access remains undecided.)
+- Suspension behavior for account owners during reversals is defined in §9 (affected owners must be `ACTIVE`); employee suspension/reactivation workflow is decided in §2 (Phase 10, C-27); a general/customer suspension workflow remains undecided.
 - Which other operations require employee approval or processing remains to be finalized (reversals require none beyond the acting employee; see §9).
 
 Resolve these decisions before implementing affected features.

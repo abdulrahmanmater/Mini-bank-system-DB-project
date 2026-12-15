@@ -1736,6 +1736,45 @@ Body: none.
 
 ---
 
+## C-23..C-27 Employee Management (Phase 10, implemented; runtime-verified against a disposable PostgreSQL copy on 2026-12-15)
+
+Dedicated module `src/routes/employees.routes.ts` mounted at `/api/employees` (`employee_id` = `users.user_id` = `employees.user_id`, BIGINT string). All endpoints require `auth`. The original development database was not used for runtime verification; a disposable database created from a schema-only dump of the frozen schema was used and dropped afterward (54/54 harness checks passed, including the 25 required scenarios).
+
+### C-23 POST /api/employees (ADMIN only)
+
+- **Authorization:** `ADMIN` only (`EMPLOYEE`/`CUSTOMER` forbidden with `403`).
+- **Body (strict):** `full_name` (trimmed, 1–100), `email` (trimmed/lowercased, valid email, ≤255), `password` (min 8 chars, ≤72 UTF-8 bytes, not trimmed), `phone` (trimmed, 1–20), `role` (`EMPLOYEE`|`ADMIN`), `employee_number` (trimmed, 1–30), `job_title` (trimmed, 1–50), `hire_date` (valid calendar `YYYY-MM-DD`). `status`, `password_hash`, `user_id`, and unknown fields are rejected (`400`).
+- **Rules:** password hashed with the existing bcrypt utility; `users` (`status` forced server-side to `ACTIVE`) and `employees` rows are created in one DB transaction (deferred subtype triggers); no login session is created; duplicate `users.email`, `users.phone`, or `employees.employee_number` returns `409`; success writes an `EMPLOYEE_CREATED` audit row (`entity_type = 'EMPLOYEES'`) in the same transaction, with no password/hash material in `details`; failed attempts leave no partial user/subtype rows.
+- **Response (`201`):** `{ "status": "success", "data": { "employee": { employee_id, full_name, email, phone, role, status, employee_number, job_title, hire_date, created_at } } }`. Never returns `password_hash`.
+
+### C-24 GET /api/employees (ADMIN only)
+
+- **Authorization:** `ADMIN` only.
+- **Query:** optional `role` (`EMPLOYEE`|`ADMIN`), `status` (`ACTIVE`|`SUSPENDED`), `page` (default 1), `page_size` (default 20, max 100), `sort=created_at` (only value), `order=asc|desc` (default `desc`).
+- **Response (`200`):** `{ "status": "success", "data": { "items": [employee…], "pagination": { page, page_size, total_items, total_pages } } }`, deterministically ordered by `users.created_at` then `users.user_id` (the `employees` table has no creation timestamp). No writes; never returns `password_hash`.
+
+### C-25 GET /api/employees/:employee_id (ADMIN or self)
+
+- **Authorization:** `ADMIN` (any employee) or the employee themselves (`EMPLOYEE` with matching `employee_id`); another employee's record returns `403`; `CUSTOMER` returns `403`.
+- **Response (`200`):** same employee shape as C-23. A customer ID or nonexistent employee ID returns `404` `"Employee not found"`.
+
+### C-26 PATCH /api/employees/:employee_id (ADMIN or self, field-restricted)
+
+- **Authorization:** `ADMIN` (any employee) or self. Employees may update only `full_name` and `phone`; `job_title`/`hire_date` in a self-update returns `403`. `ADMIN` may update `full_name`, `phone`, `job_title`, and `hire_date`.
+- **Body (strict):** subset of the four permitted fields (lengths/date validated as in C-23); at least one field is required. `role`, `status`, `password`, `password_hash`, `user_id`, `email`, `employee_number` (immutable), and unknown fields are rejected (`400`).
+- **Rules:** `users` and `employees` updates run in one transaction; `users.updated_at = CURRENT_TIMESTAMP` is set whenever a `users` field changes (no DB trigger; `employees` has no timestamp column); duplicate `phone` returns `409`; success writes `EMPLOYEE_UPDATED` audit (`EMPLOYEES`, changed field names only) atomically; nonexistent/customer ID returns `404`.
+- **Response (`200`):** `{ "status": "success", "data": { "employee": { … } } }`.
+
+### C-27 PATCH /api/employees/:employee_id/status (ADMIN only)
+
+- **Authorization:** `ADMIN` only.
+- **Body (strict):** `{ "status": "ACTIVE" | "SUSPENDED" }` only.
+- **Rules:** self-suspension is rejected (`409`); transition to the current status returns `409`; the last `ACTIVE` `ADMIN` can never be suspended — the transaction locks all `ACTIVE` ADMIN `users` rows `FOR UPDATE` in ascending `user_id` order before locking the target and rejects with `409` when the target is the only active administrator (concurrency-safe; verified with concurrent mutual-suspension attempts leaving exactly one active admin); `users.updated_at` is set; on suspension the target's `sessions` row is deleted in the same transaction (the deleted session takes effect immediately: subsequent protected requests with the old token fail, login returns `403` while suspended); on reactivation no session is created — the old token stays invalid and a fresh login is required. Success writes `EMPLOYEE_SUSPENDED`/`EMPLOYEE_REACTIVATED` audit (`EMPLOYEES`, previous/new status) atomically; failed attempts leave status, sessions, and audit unchanged.
+- **Response (`200`):** `{ "status": "success", "data": { "employee": { … } } }`.
+- **Out of scope (no endpoints):** hard deletion, role changes/promotions/demotions, password change/reset, public employee registration, and any bootstrap endpoint. The first `ADMIN` remains a manual, atomic `users` + `employees` database bootstrap operation — there is intentionally no seed/bootstrap endpoint or environment backdoor. Audit actions for this module: `EMPLOYEE_CREATED`, `EMPLOYEE_UPDATED`, `EMPLOYEE_SUSPENDED`, `EMPLOYEE_REACTIVATED` (`entity_type = 'EMPLOYEES'`).
+
+---
+
 ## 4. Proposed Contracts for Selected Additional Endpoints (summary)
 
 ### A-01 POST /api/transactions/:transaction_id/reversal (Implemented in code — see C-17)
@@ -1846,7 +1885,7 @@ Body: none.
 - `transactions.total_amount` does not exist in DB; if returned by API it is a calculated field (`amount + fee_amount` for normal debit/credit semantics as documented per endpoint).
 - `validate_transaction_consistency()` exists in DB but is not trigger-attached; backend must enforce equivalent transaction-shape rules.
 - Failed login-attempt logging is deferred. Financial-operation failure logging through `failed_attempts` is not yet implemented unless current source code proves otherwise. Do not describe proposed logging as existing implemented behavior.
-- Audit logging is implemented for successful `PATCH /api/customers/:customer_id/approval` (`CUSTOMER_APPROVED`/`CUSTOMER_REJECTED`, `CUSTOMERS`), `POST /api/accounts` (`ACCOUNT_OPENED`, `BANK_ACCOUNTS`), `PATCH /api/accounts/:account_id/status` (`ACCOUNT_FROZEN`/`ACCOUNT_ACTIVATED`/`ACCOUNT_CLOSED`, `BANK_ACCOUNTS`), completed deposits/withdrawals/transfers (`DEPOSIT_COMPLETED`/`WITHDRAWAL_COMPLETED`/`TRANSFER_COMPLETED`, `TRANSACTIONS`), and completed reversals (`TRANSACTION_REVERSED`, `TRANSACTIONS`), inserted atomically with each primary write. Failed `404`/`409` paths write no audit logs, other operations write no audit logs yet, and no audit-log read endpoint is implemented (`A-08` remains Planned).
+- Audit logging is implemented for successful `PATCH /api/customers/:customer_id/approval` (`CUSTOMER_APPROVED`/`CUSTOMER_REJECTED`, `CUSTOMERS`), `POST /api/accounts` (`ACCOUNT_OPENED`, `BANK_ACCOUNTS`), `PATCH /api/accounts/:account_id/status` (`ACCOUNT_FROZEN`/`ACCOUNT_ACTIVATED`/`ACCOUNT_CLOSED`, `BANK_ACCOUNTS`), completed deposits/withdrawals/transfers (`DEPOSIT_COMPLETED`/`WITHDRAWAL_COMPLETED`/`TRANSFER_COMPLETED`, `TRANSACTIONS`), and completed reversals (`TRANSACTION_REVERSED`, `TRANSACTIONS`), and employee management (`EMPLOYEE_CREATED`/`EMPLOYEE_UPDATED`/`EMPLOYEE_SUSPENDED`/`EMPLOYEE_REACTIVATED`, `EMPLOYEES` — Phase 10, C-23..C-27), inserted atomically with each primary write. Failed `404`/`409` paths write no audit logs, other operations write no audit logs yet, and no audit-log read endpoint is implemented (`A-08` remains Planned).
 - Financial operations (deposits, withdrawals, transfers, reversals) lock affected `bank_accounts` rows (`SELECT ... FOR UPDATE`) and verify `status = 'ACTIVE'` inside the transaction to prevent race conditions with concurrent status updates or closures; reversals additionally lock the original transaction row and affected owner users (see §2.10 and C-17).
 - Reversal (implemented in code, C-17): EMPLOYEE-only full reversal, at most once, of COMPLETED DEPOSIT/WITHDRAWAL/TRANSFER (never a REVERSAL); separate `REVERSAL` transaction referencing the original (`reference_transaction_id`) with swapped accounts, copied original `amount`/`fee_amount` (fee refunded; configured REVERSAL fee must be 0), its own mirrored journal entry (original fee refunded, zero-fee lines omitted), original financial fields/journal/`completed_at` unchanged with only status → `REVERSED`, all atomic with ordered locks and explicit idempotency/unique-violation recovery.
 - Daily transfer limit (50,000.00 EGP) basis is implemented in code: the sender's total debit (`amount + fee_amount`) of `COMPLETED` transfers for the Africa/Cairo day (see C-14); a reversed transfer therefore stops counting once `REVERSED`, and reversals themselves are not limit-checked.
