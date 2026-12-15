@@ -63,10 +63,10 @@ Implemented foundation:
 - `src/server.ts`: DB connect before listen, listen error handling, graceful shutdown (SIGINT/SIGTERM), DB disconnect/cleanup.
 - `src/config/env.ts`: dotenv loading + env validation.
 - `src/config/database.ts`: `pg` Pool and connect/disconnect helpers.
-- `src/routes/index.ts`: base API router mounted by app; mounts auth router at `/auth` and customers router at `/customers` (exposed under `/api/auth` and `/api/customers`).
+- `src/routes/index.ts`: base API router mounted by app; mounts auth router at `/auth`, accounts router at `/accounts`, customers router at `/customers`, and transactions router at `/transactions` (exposed under `/api/auth`, `/api/accounts`, `/api/customers`, and `/api/transactions`).
 - `src/routes/auth.routes.ts`, `src/controllers/auth.controller.ts`, `src/services/auth.service.ts`, `src/repositories/auth.repository.ts`, `src/validators/auth.validator.ts`: implement customer registration, login, `GET /api/auth/me`, and `POST /api/auth/logout` (implementation is code/source-verified only; no DB-connected runtime integration tests or automated test suite). Login creates/replaces the single DB session with JWT `sid` + SHA-256 token hash; logout verifies the JWT independently and supports idempotent repeated logout when the session is already absent.
 - `src/routes/customers.routes.ts`, `src/controllers/customers.controller.ts`, `src/services/customers.service.ts`, `src/repositories/customers.repository.ts`, `src/validators/customers.validator.ts`: implement `GET /api/customers` and `GET /api/customers/:customer_id` for `EMPLOYEE`/`ADMIN`, and `PATCH /api/customers/:customer_id/approval` for `EMPLOYEE` only (`ADMIN`/`CUSTOMER` forbidden). Approval/rejection conditionally updates only `PENDING` customers, resolves reviewer via `employees.user_id`, and inserts an `audit_logs` row (`CUSTOMER_APPROVED` / `CUSTOMER_REJECTED`) in the same DB transaction. Source-verified only; not runtime-verified against live PostgreSQL.
-- `src/routes/transactions.routes.ts`, `src/controllers/transactions.controller.ts`, `src/services/transactions.service.ts`, `src/repositories/transactions.repository.ts`, `src/validators/transactions.validator.ts`: implement employee-only deposits/withdrawals, customer-only transfers, role-scoped history/details, and employee-only reversals (`POST /api/transactions/:transaction_id/reversal`, full/mirrored-journal reversal with ordered row locks, conditional original-status flip, and `TRANSACTION_REVERSED` audit in one DB transaction). Source-verified only for reversals; not runtime-verified against live PostgreSQL.
+- `src/routes/transactions.routes.ts`, `src/controllers/transactions.controller.ts`, `src/services/transactions.service.ts`, `src/repositories/transactions.repository.ts`, `src/validators/transactions.validator.ts`: implement employee-only deposits/withdrawals, customer-only transfers, role-scoped history/details, and employee-only reversals (`POST /api/transactions/:transaction_id/reversal`, full/mirrored-journal reversal with ordered row locks, conditional original-status flip, and `TRANSACTION_REVERSED` audit in one DB transaction). Reversals are runtime-verified against a disposable PostgreSQL copy (89/89 checks passed; original database unchanged); deposits/withdrawals/transfers/history are implemented in code (not runtime-verified against live PostgreSQL). No automated test suite exists (`npm test` is a stub).
 - `src/middlewares/`: `auth` validates JWT + matching DB session (session ID/user ID, token hash, expiry, user status, role); authorize, canManageUser, validate (Zod), not-found, global-error-handler implemented; `error.middleware.ts` is empty placeholder.
 - `src/errors/`: AppError + HTTP error subclasses implemented; `error-codes.ts` is empty.
 - `src/utils/`: JWT (`id` string, `role`, `sid`), password, and SHA-256 token-hash helpers implemented.
@@ -81,16 +81,11 @@ Not implemented (placeholders/empty):
 
 1. Request enters Express app (`app.ts`).
 2. Global middleware runs (helmet, cors, body parsers).
-3. Route handler/mounted router handles request (currently `/api/health` and `/api/auth/*` routes for customer registration, login, `/me`, and logout).
-4. If no route matches, `notFound` creates `NotFoundError`.
-5. `globalErrorHandler` formats errors and handles known body-parser/DB/app errors.
-
-For future features:
-1. Route defines endpoint + validation/auth middleware.
-2. Controller parses request and calls service.
-3. Service applies business rules and uses repositories.
-4. Repository executes parameterized SQL / transactions via `pg`.
-5. Controller returns response; errors flow to global handler.
+3. `/api/health` is handled in `app.ts`; all other requests enter the mounted API router (`src/routes/index.ts`), which dispatches to the auth (`/api/auth/*`), accounts (`/api/accounts/*`), customers (`/api/customers/*`), or transactions (`/api/transactions/*` — deposits, withdrawals, transfers, reversal, history/details) routers.
+4. Per-route middleware runs in order: `auth` (JWT + DB-session validation) and `authorize` (role check) where the route is protected, then Zod `validate`.
+5. Controller parses validated input and calls the service; the service applies business rules (normalization, employee/caller resolution) and calls the repository.
+6. Repository executes parameterized SQL / transactions via `pg` (row locking and atomic multi-write operations where required).
+7. Controller returns the success envelope; errors propagate to `globalErrorHandler`, and unmatched routes fall through to `notFound`.
 
 ## 7. Error Handling
 

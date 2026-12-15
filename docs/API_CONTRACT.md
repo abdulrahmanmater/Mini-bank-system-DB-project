@@ -190,7 +190,7 @@ Body fields:
 |---|---|---:|---|
 | `full_name` | string | yes | trimmed, min 1, max 100 |
 | `email` | string | yes | trimmed, lowercased, valid email, max 255 |
-| `password` | string | yes | min 8 chars (no trim) |
+| `password` | string | yes | min 8 chars, max 72 UTF-8 bytes (no trim; same rule on login) |
 | `phone` | string | yes | trimmed, min 1, max 20 |
 | `national_id` | string | yes | trimmed, min 1, max 20 |
 | `date_of_birth` | string | yes | valid calendar date `YYYY-MM-DD` |
