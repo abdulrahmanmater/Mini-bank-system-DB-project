@@ -1139,7 +1139,7 @@ Example (`TOTAL_DEBIT`):
 - `total_amount`: **calculated API response field** (not a DB column) = sender total debit = `amount + fee_amount`.
 - `amount_mode`: echoed request mode (not a DB column). Returned in the POST transfer response from the request (new transfer) or from the audit-log idempotency fingerprint (replay).
 - `requested_amount`: echoed original requested amount from input (not a DB column). Returned in the POST transfer response from the request (new transfer) or from the audit-log idempotency fingerprint (replay).
-- `amount_mode` and `requested_amount` are **not persisted transaction columns**; the normalized original request is persisted in the successful transfer's `audit_logs.details` fingerprint and used for idempotency comparison (same key + different fingerprint → `409`; missing/malformed fingerprint on replay → `500`). Do not promise them in GET transaction endpoints unless a persistence mechanism is separately approved and implemented.
+- `amount_mode` and `requested_amount` are **not persisted transaction columns**; the normalized original request is persisted in the successful transfer's `audit_logs.details` fingerprint and used for idempotency comparison (same key + different fingerprint → `409`; missing/malformed fingerprint on replay → `500`). They are returned only in POST transfer responses and are **never exposed by the GET transaction endpoints** (C-15/C-16, approved Phase 7 decision); `idempotency_key` is likewise never exposed by GET responses.
 - `processed_by_employee_id`: `null` for customer-initiated transfer (matches schema rule for TRANSFER).
 
 ### D. Errors
@@ -1178,21 +1178,26 @@ Example (`TOTAL_DEBIT`):
 - **Method/URL:** `GET /api/transactions`
 - **Description:** List transactions (role-scoped).
 - **Auth:** Yes.
-- **Authorization:** CUSTOMER sees own related transactions; EMPLOYEE/ADMIN scope TBD.
-- **Status:** Planned.
+- **Authorization:** All roles. `CUSTOMER` sees only transactions where their own account is source or destination; `EMPLOYEE`/`ADMIN` see all transactions.
+- **Status:** Implemented in code and runtime-verified against a disposable PostgreSQL copy on 2026-12-15, including the empty result for another customer's `account_id` filter (D1); the live project database was not modified.
 - **Status codes:** 200, 400, 401, 403, 500.
 
 ### B. Request
 
-Query params (PROPOSED):
+Query params (all optional; unknown params are stripped/ignored, following existing list-endpoint behavior):
 | Param | Type | Notes |
 |---|---|---|
-| `account_id` | string BIGINT | filter by source/destination participation |
+| `account_id` | string BIGINT | Positive PostgreSQL BIGINT string; matches transactions where the account is source or destination. For `CUSTOMER`, intersected with the forced own-account scope (another customer's or a nonexistent account yields an empty list, not `403`). |
 | `transaction_type` | enum | `DEPOSIT` \| `WITHDRAWAL` \| `TRANSFER` \| `REVERSAL` |
 | `status` | enum | `PENDING` \| `COMPLETED` \| `FAILED` \| `REVERSED` |
-| `from` | ISO datetime/date | created_at lower bound (format TBD) |
-| `to` | ISO datetime/date | created_at upper bound (format TBD) |
-| `page`, `page_size`, `sort`, `order` | pagination | default `created_at desc` (PROPOSED) |
+| `from` | ISO 8601 datetime with timezone | `created_at >= from` (inclusive). Invalid values are rejected. |
+| `to` | ISO 8601 datetime with timezone | `created_at <= to` (inclusive). `from > to` is rejected with `400`. |
+| `page` | int | default `1`, minimum `1` |
+| `page_size` | int | default `20`, range `1..100` |
+| `sort` | string | `created_at` only (default) |
+| `order` | string | `desc` (default) \| `asc` |
+
+Sorting is deterministic: `created_at`, then `transaction_id`, both in the selected direction. No `customer_id`, `initiated_by`, `processed_by`, or `direction` filter exists in this version.
 
 ### C. Successful Response (200)
 
@@ -1207,12 +1212,10 @@ Query params (PROPOSED):
         "status": "COMPLETED",
         "source_account_id": "55",
         "destination_account_id": "77",
-        "initiated_by_user_id": "123",
-        "processed_by_employee_id": null,
         "amount": "990.00",
         "fee_amount": "10.00",
         "total_amount": "1000.00",
-        "reference_transaction_id": null,
+        "description": "Rent transfer",
         "created_at": "2026-12-15T11:30:00.000Z",
         "completed_at": "2026-12-15T11:30:00.000Z"
       }
@@ -1227,21 +1230,24 @@ Query params (PROPOSED):
 }
 ```
 
-Note: `total_amount` is calculated (`amount + fee_amount`), not a DB column.
+Notes: `total_amount` is calculated (`amount + fee_amount` via BigInt minor units), not a DB column. For transfers `amount` is the recipient amount and `total_amount` is the sender's total debit; for deposits `source_account_id` is `null`; for withdrawals `destination_account_id` is `null`. List items never include `initiated_by_user_id`, `processed_by_employee_id`, `reference_transaction_id`, `idempotency_key`, `amount_mode`, or `requested_amount`. `total_pages` is `0` when `total_items` is `0`.
 
 ### D. Errors
 
-- 400 invalid filters.
-- 401/403 auth.
+- 400 invalid filters (bad enum, malformed/overflowing `account_id`, invalid `from`/`to`, `from > to`, out-of-range pagination).
+- 401 unauthorized.
+- 403 forbidden (suspended user, via auth middleware).
+- 500 internal error.
 
 ### E. Business Rules
 
-- CUSTOMER access limited to own accounts/initiated transactions.
-- Do not expose unrelated customer data.
+- `CUSTOMER` scope is enforced server-side in SQL using source/destination account ownership (`bank_accounts.customer_id` of either side equals the authenticated customer), applied identically to the count and page queries; results are never post-filtered after pagination. PENDING/REJECTED customers may call the endpoint and naturally receive an empty list.
+- Do not expose unrelated customer data, counterparty account numbers, audit details, or journal/ledger data.
 
 ### F. Database Impact
 
-- Reads: `transactions`, `transaction_types`, `bank_accounts` (ownership scoping), optionally `users`.
+- Reads: `transactions`, `transaction_types` (type name join), `bank_accounts` (source/destination ownership joins). Count and page queries run separately without a shared snapshot (existing list convention).
+- Writes: none. Transaction/locking: none (read-only).
 
 ---
 
@@ -1252,15 +1258,17 @@ Note: `total_amount` is calculated (`amount + fee_amount`), not a DB column.
 - **Method/URL:** `GET /api/transactions/:transaction_id`
 - **Description:** Get transaction details.
 - **Auth:** Yes.
-- **Authorization:** Participant/owner CUSTOMER or EMPLOYEE/ADMIN (TBD).
-- **Status:** Planned.
+- **Authorization:** All roles. `CUSTOMER` may view only transactions involving their own accounts (source or destination owner); `EMPLOYEE`/`ADMIN` may view any transaction.
+- **Status:** Implemented in code and runtime-verified against a disposable PostgreSQL copy on 2026-12-15 (details visibility unchanged by the D1 fix); the live project database was not modified.
 - **Status codes:** 200, 400, 401, 403, 404, 500.
 
 ### B. Request
 
-Path: `transaction_id` (string BIGINT).
+Path: `transaction_id` (positive PostgreSQL BIGINT string within BIGINT range; malformed/overflowing values return `400`).
 
 ### C. Successful Response (200)
+
+Staff (`EMPLOYEE`/`ADMIN`) response includes actor IDs:
 
 ```json
 {
@@ -1272,13 +1280,12 @@ Path: `transaction_id` (string BIGINT).
       "status": "COMPLETED",
       "source_account_id": "55",
       "destination_account_id": "77",
-      "initiated_by_user_id": "123",
-      "processed_by_employee_id": null,
       "amount": "990.00",
       "fee_amount": "10.00",
       "total_amount": "1000.00",
       "reference_transaction_id": null,
-      "idempotency_key": "1f8f8d4a-6d8a-4d3e-9a8e-4e7e7f5a1234",
+      "initiated_by_user_id": "123",
+      "processed_by_employee_id": null,
       "description": "Rent transfer",
       "created_at": "2026-12-15T11:30:00.000Z",
       "completed_at": "2026-12-15T11:30:00.000Z"
@@ -1287,22 +1294,26 @@ Path: `transaction_id` (string BIGINT).
 }
 ```
 
-Note: `total_amount` is calculated (`amount + fee_amount`), not a DB column.
+For `CUSTOMER` callers the same object is returned **without** `initiated_by_user_id` and `processed_by_employee_id` (actor IDs are staff-only in read responses). `total_amount` is calculated (`amount + fee_amount`), not a DB column. Deposits have `source_account_id: null`; withdrawals have `destination_account_id: null`; transfers have `processed_by_employee_id: null` for staff.
+
+No response variant exposes `idempotency_key`, `amount_mode`, `requested_amount`, audit details/fingerprints, journal entries/lines, ledger accounts, counterparty account numbers, or customer names.
 
 ### D. Errors
 
-- 400 invalid id.
-- 401/403 auth.
-- 404 not found / not visible.
+- 400 invalid id format/overflow.
+- 401 unauthorized.
+- 403 forbidden (suspended user, via auth middleware).
+- 404 transaction not found — used for both nonexistent IDs and transactions inaccessible to the calling `CUSTOMER`, so the two cases are indistinguishable.
 
 ### E. Business Rules
 
-- Ownership/visibility check required.
-- Hide internal-only fields unless role-authorized (TBD).
+- Ownership predicate is part of the SQL `WHERE` clause (single query), so inaccessible and missing transactions both return `404`.
+- Actor IDs (`initiated_by_user_id`, `processed_by_employee_id`) are returned to `EMPLOYEE`/`ADMIN` only and are omitted entirely for `CUSTOMER`.
 
 ### F. Database Impact
 
-- Reads: `transactions`, `transaction_types`, `bank_accounts` (ownership check), optionally `journal_entries` summary.
+- Reads: `transactions`, `transaction_types` (type name join), `bank_accounts` (source/destination ownership joins). No journal/audit reads.
+- Writes: none. Transaction/locking: none (read-only).
 
 ---
 
@@ -1332,6 +1343,7 @@ Note: `total_amount` is calculated (`amount + fee_amount`), not a DB column.
 
 - Role-scoped list of transactions where the account is source or destination.
 - Convenience endpoint scoped to one account; must use same authorization/filtering semantics as C-15 to avoid duplication/divergence. If implemented, C-15 may remain the general query endpoint.
+- **Phase 7 decision:** not implemented; the C-15 `account_id` filter (source-or-destination match) is the approved mechanism for account-scoped history.
 
 ### A-03 GET /api/beneficiaries (Planned)
 

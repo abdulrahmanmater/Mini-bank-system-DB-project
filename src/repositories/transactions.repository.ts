@@ -1675,3 +1675,192 @@ export const createTransferTransaction = async (
 ): Promise<TransferTransactionResult> => {
   return executeTransferTransactionWithRecovery(input);
 };
+
+export interface TransactionListItem {
+  transaction_id: string;
+  transaction_type: string;
+  status: string;
+  source_account_id: string | null;
+  destination_account_id: string | null;
+  amount: string;
+  fee_amount: string;
+  total_amount: string;
+  description: string | null;
+  created_at: Date;
+  completed_at: Date | null;
+}
+
+export interface TransactionDetailsRecord extends TransactionListItem {
+  reference_transaction_id: string | null;
+  initiated_by_user_id: string;
+  processed_by_employee_id: string | null;
+}
+
+export interface ListTransactionsRepositoryInput {
+  customerScopeId: string | null;
+  accountId: string | null;
+  transactionType: string | null;
+  status: string | null;
+  from: string | null;
+  to: string | null;
+  limit: number;
+  offset: number;
+  order: "asc" | "desc";
+}
+
+export interface FindTransactionByIdRepositoryInput {
+  transactionId: string;
+  customerScopeId: string | null;
+}
+
+interface TransactionListRow {
+  transaction_id: string;
+  transaction_type: string;
+  status: string;
+  source_account_id: string | null;
+  destination_account_id: string | null;
+  amount: string;
+  fee_amount: string;
+  description: string | null;
+  created_at: Date;
+  completed_at: Date | null;
+}
+
+interface TransactionDetailsRow extends TransactionListRow {
+  reference_transaction_id: string | null;
+  initiated_by_user_id: string;
+  processed_by_employee_id: string | null;
+}
+
+interface TransactionCountRow {
+  total_items: number;
+}
+
+const TRANSACTION_FILTER_WHERE = `
+  WHERE ($1::bigint IS NULL OR src.customer_id = $1::bigint OR dst.customer_id = $1::bigint)
+    AND ($2::bigint IS NULL OR t.source_account_id = $2::bigint OR t.destination_account_id = $2::bigint)
+    AND ($3::text IS NULL OR tt.name = $3)
+    AND ($4::transaction_status IS NULL OR t.status = $4::transaction_status)
+    AND ($5::timestamptz IS NULL OR t.created_at >= $5::timestamptz)
+    AND ($6::timestamptz IS NULL OR t.created_at <= $6::timestamptz)
+`;
+
+const TRANSACTION_JOINS = `
+  FROM transactions AS t
+  INNER JOIN transaction_types AS tt ON tt.transaction_type_id = t.transaction_type_id
+  LEFT JOIN bank_accounts AS src ON src.account_id = t.source_account_id
+  LEFT JOIN bank_accounts AS dst ON dst.account_id = t.destination_account_id
+`;
+
+const mapTransactionListRow = (row: TransactionListRow): TransactionListItem => {
+  const amountMinor = parseDbMoneyToMinor(row.amount);
+  const feeMinor = parseDbMoneyToMinor(row.fee_amount);
+
+  return {
+    transaction_id: row.transaction_id,
+    transaction_type: row.transaction_type,
+    status: row.status,
+    source_account_id: row.source_account_id,
+    destination_account_id: row.destination_account_id,
+    amount: formatMinorToDecimal(amountMinor),
+    fee_amount: formatMinorToDecimal(feeMinor),
+    total_amount: formatMinorToDecimal(amountMinor + feeMinor),
+    description: row.description,
+    created_at: row.created_at,
+    completed_at: row.completed_at,
+  };
+};
+
+const mapTransactionDetailsRow = (
+  row: TransactionDetailsRow,
+): TransactionDetailsRecord => {
+  return {
+    ...mapTransactionListRow(row),
+    reference_transaction_id: row.reference_transaction_id,
+    initiated_by_user_id: row.initiated_by_user_id,
+    processed_by_employee_id: row.processed_by_employee_id,
+  };
+};
+
+export const listTransactions = async (
+  input: ListTransactionsRepositoryInput,
+): Promise<{ items: TransactionListItem[]; totalItems: number }> => {
+  const filterParams = [
+    input.customerScopeId,
+    input.accountId,
+    input.transactionType,
+    input.status,
+    input.from,
+    input.to,
+  ];
+
+  const countResult = await pool.query<TransactionCountRow>(
+    `
+      SELECT COUNT(*)::int AS total_items
+      ${TRANSACTION_JOINS}
+      ${TRANSACTION_FILTER_WHERE}
+    `,
+    filterParams,
+  );
+
+  const itemsResult = await pool.query<TransactionListRow>(
+    `
+      SELECT
+        t.transaction_id::text AS transaction_id,
+        tt.name AS transaction_type,
+        t.status,
+        t.source_account_id::text AS source_account_id,
+        t.destination_account_id::text AS destination_account_id,
+        t.amount::text AS amount,
+        t.fee_amount::text AS fee_amount,
+        t.description,
+        t.created_at,
+        t.completed_at
+      ${TRANSACTION_JOINS}
+      ${TRANSACTION_FILTER_WHERE}
+      ORDER BY
+        CASE WHEN $9 = 'asc' THEN t.created_at END ASC,
+        CASE WHEN $9 = 'asc' THEN t.transaction_id END ASC,
+        CASE WHEN $9 = 'desc' THEN t.created_at END DESC,
+        CASE WHEN $9 = 'desc' THEN t.transaction_id END DESC
+      LIMIT $7 OFFSET $8
+    `,
+    [...filterParams, input.limit, input.offset, input.order],
+  );
+
+  return {
+    items: itemsResult.rows.map(mapTransactionListRow),
+    totalItems: countResult.rows[0]?.total_items ?? 0,
+  };
+};
+
+export const findTransactionById = async (
+  input: FindTransactionByIdRepositoryInput,
+): Promise<TransactionDetailsRecord | null> => {
+  const result = await pool.query<TransactionDetailsRow>(
+    `
+      SELECT
+        t.transaction_id::text AS transaction_id,
+        tt.name AS transaction_type,
+        t.status,
+        t.source_account_id::text AS source_account_id,
+        t.destination_account_id::text AS destination_account_id,
+        t.amount::text AS amount,
+        t.fee_amount::text AS fee_amount,
+        t.reference_transaction_id::text AS reference_transaction_id,
+        t.initiated_by_user_id::text AS initiated_by_user_id,
+        t.processed_by_employee_id::text AS processed_by_employee_id,
+        t.description,
+        t.created_at,
+        t.completed_at
+      ${TRANSACTION_JOINS}
+      WHERE t.transaction_id = $1::bigint
+        AND ($2::bigint IS NULL OR src.customer_id = $2::bigint OR dst.customer_id = $2::bigint)
+      LIMIT 1
+    `,
+    [input.transactionId, input.customerScopeId],
+  );
+
+  const row = result.rows[0];
+  return row ? mapTransactionDetailsRow(row) : null;
+};

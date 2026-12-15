@@ -104,3 +104,66 @@ export const createTransferSchema = z.object({
 
 export type CreateTransferBody = z.infer<typeof createTransferSchema>["body"];
 export type TransferAmountMode = z.infer<typeof transferAmountModeSchema>;
+
+export const transactionTypeSchema = z.enum([
+  "DEPOSIT",
+  "WITHDRAWAL",
+  "TRANSFER",
+  "REVERSAL",
+]);
+
+export type TransactionTypeFilter = z.infer<typeof transactionTypeSchema>;
+
+export const transactionStatusSchema = z.enum([
+  "PENDING",
+  "COMPLETED",
+  "FAILED",
+  "REVERSED",
+]);
+
+export type TransactionStatusFilter = z.infer<
+  typeof transactionStatusSchema
+>;
+
+const listTransactionsQuerySchema = z
+  .object({
+    account_id: positiveBigIntSchema("Invalid account ID").optional(),
+    transaction_type: transactionTypeSchema.optional(),
+    status: transactionStatusSchema.optional(),
+    from: z.string().datetime({ offset: true }).optional(),
+    to: z.string().datetime({ offset: true }).optional(),
+    page: z.coerce.number().int().min(1).default(1),
+    page_size: z.coerce.number().int().min(1).max(100).default(20),
+    sort: z.enum(["created_at"]).default("created_at"),
+    order: z.enum(["asc", "desc"]).default("desc"),
+  })
+  .refine(
+    (query) =>
+      !query.from || !query.to || Date.parse(query.from) <= Date.parse(query.to),
+    {
+      message: "'from' must be less than or equal to 'to'",
+      path: ["to"],
+    },
+  );
+
+export const listTransactionsSchema = z.object({
+  body: z.object({}).optional(),
+  params: z.object({}).optional(),
+  query: listTransactionsQuerySchema,
+});
+
+export type ListTransactionsQuery = z.infer<
+  typeof listTransactionsSchema
+>["query"];
+
+export const getTransactionSchema = z.object({
+  body: z.object({}).optional(),
+  params: z.object({
+    transaction_id: positiveBigIntSchema("Invalid transaction ID"),
+  }),
+  query: z.object({}).optional(),
+});
+
+export type GetTransactionParams = z.infer<
+  typeof getTransactionSchema
+>["params"];

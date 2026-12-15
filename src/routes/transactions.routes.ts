@@ -5,6 +5,8 @@ import {
   createDepositHandler,
   createTransferHandler,
   createWithdrawalHandler,
+  getTransactionHandler,
+  listTransactionsHandler,
 } from "../controllers/transactions.controller";
 import { auth } from "../middlewares/auth.middleware";
 import { authorize } from "../middlewares/authorize.middleware";
@@ -13,6 +15,8 @@ import {
   createDepositSchema,
   createTransferSchema,
   createWithdrawalSchema,
+  getTransactionSchema,
+  listTransactionsSchema,
 } from "../validators/transactions.validator";
 
 const router = Router();
@@ -39,6 +43,22 @@ router.post(
   authorize(UserRole.CUSTOMER),
   validate(createTransferSchema),
   createTransferHandler,
+);
+
+router.get(
+  "/",
+  auth,
+  authorize(UserRole.CUSTOMER, UserRole.EMPLOYEE, UserRole.ADMIN),
+  validate(listTransactionsSchema),
+  listTransactionsHandler,
+);
+
+router.get(
+  "/:transaction_id",
+  auth,
+  authorize(UserRole.CUSTOMER, UserRole.EMPLOYEE, UserRole.ADMIN),
+  validate(getTransactionSchema),
+  getTransactionHandler,
 );
 
 export default router;

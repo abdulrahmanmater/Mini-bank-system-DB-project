@@ -1,12 +1,22 @@
+import { UserRole } from "../constants/status";
 import { BadRequestError } from "../errors/bad-request-error";
+import { NotFoundError } from "../errors/not-found-error";
+import { findBankAccountById } from "../repositories/accounts.repository";
 import {
   createDepositTransaction,
   createTransferTransaction,
   createWithdrawalTransaction,
+  findTransactionById,
+  listTransactions as listTransactionsInRepository,
   type CashTransactionResult,
+  type TransactionDetailsRecord,
+  type TransactionListItem,
   type TransferTransactionResult,
 } from "../repositories/transactions.repository";
-import type { TransferAmountMode } from "../validators/transactions.validator";
+import type {
+  ListTransactionsQuery,
+  TransferAmountMode,
+} from "../validators/transactions.validator";
 import { parseDecimalToMinor } from "../utils/money";
 
 const IDEMPOTENCY_KEY_REGEX =
@@ -131,4 +141,100 @@ export const createTransfer = async (
     idempotencyKey: assertValidIdempotencyKey(input.idempotencyKey),
     customerUserId: input.customerUserId,
   });
+};
+
+export interface TransactionPagination {
+  page: number;
+  page_size: number;
+  total_items: number;
+  total_pages: number;
+}
+
+export interface TransactionListResult {
+  items: TransactionListItem[];
+  pagination: TransactionPagination;
+}
+
+export interface TransactionRequester {
+  id: string;
+  role: UserRole;
+}
+
+export const listTransactions = async (
+  query: ListTransactionsQuery,
+  requester: TransactionRequester,
+): Promise<TransactionListResult> => {
+  if (requester.role === UserRole.CUSTOMER && query.account_id) {
+    const account = await findBankAccountById(query.account_id);
+
+    if (!account || account.customer_id !== requester.id) {
+      return {
+        items: [],
+        pagination: {
+          page: query.page,
+          page_size: query.page_size,
+          total_items: 0,
+          total_pages: 0,
+        },
+      };
+    }
+  }
+
+  const { items, totalItems } = await listTransactionsInRepository({
+    customerScopeId:
+      requester.role === UserRole.CUSTOMER ? requester.id : null,
+    accountId: query.account_id ?? null,
+    transactionType: query.transaction_type ?? null,
+    status: query.status ?? null,
+    from: query.from ?? null,
+    to: query.to ?? null,
+    limit: query.page_size,
+    offset: (query.page - 1) * query.page_size,
+    order: query.order,
+  });
+
+  return {
+    items,
+    pagination: {
+      page: query.page,
+      page_size: query.page_size,
+      total_items: totalItems,
+      total_pages:
+        totalItems === 0 ? 0 : Math.ceil(totalItems / query.page_size),
+    },
+  };
+};
+
+export type TransactionDetailsResult =
+  | TransactionDetailsRecord
+  | Omit<
+      TransactionDetailsRecord,
+      "initiated_by_user_id" | "processed_by_employee_id"
+    >;
+
+export const getTransactionById = async (
+  transactionId: string,
+  requester: TransactionRequester,
+): Promise<TransactionDetailsResult> => {
+  const transaction = await findTransactionById({
+    transactionId,
+    customerScopeId:
+      requester.role === UserRole.CUSTOMER ? requester.id : null,
+  });
+
+  if (!transaction) {
+    throw new NotFoundError("Transaction not found");
+  }
+
+  if (requester.role === UserRole.CUSTOMER) {
+    const {
+      initiated_by_user_id: _initiatedByUserId,
+      processed_by_employee_id: _processedByEmployeeId,
+      ...customerTransaction
+    } = transaction;
+
+    return customerTransaction;
+  }
+
+  return transaction;
 };

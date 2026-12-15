@@ -5,11 +5,15 @@ import {
   createDeposit,
   createTransfer,
   createWithdrawal,
+  getTransactionById,
+  listTransactions,
 } from "../services/transactions.service";
 import type {
   CreateDepositBody,
   CreateTransferBody,
   CreateWithdrawalBody,
+  GetTransactionParams,
+  ListTransactionsQuery,
 } from "../validators/transactions.validator";
 
 export const createDepositHandler = async (
@@ -82,6 +86,42 @@ export const createTransferHandler = async (
   });
 
   res.status(replayed ? 200 : 201).json({
+    status: "success",
+    data: {
+      transaction,
+    },
+  });
+};
+
+export const listTransactionsHandler = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  const { query } = req.validated as { query: ListTransactionsQuery };
+
+  const result = await listTransactions(query, {
+    id: req.user!.id,
+    role: req.user!.role,
+  });
+
+  res.status(200).json({
+    status: "success",
+    data: result,
+  });
+};
+
+export const getTransactionHandler = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  const { params } = req.validated as { params: GetTransactionParams };
+
+  const transaction = await getTransactionById(params.transaction_id, {
+    id: req.user!.id,
+    role: req.user!.role,
+  });
+
+  res.status(200).json({
     status: "success",
     data: {
       transaction,
