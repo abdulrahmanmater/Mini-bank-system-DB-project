@@ -2,9 +2,9 @@
 
 ## Current Phase
 
-**Phase 0/1 — Foundation with authentication and audited customer review endpoints**
+**Phase 5 — Bank Accounts (opening, reading, and audited status transitions) added on top of foundation, auth, and audited customer review**
 
-The live PostgreSQL schema exists and is treated as frozen. The backend has a layered Express/TypeScript foundation and basic middleware/utilities, plus customer registration, login, logout, `GET /api/auth/me`, DB-session-validated authentication middleware, employee/admin customer listing and details endpoints, and employee-only audited customer approval/rejection. Most other business feature endpoints are not implemented. Project documentation (`AGENTS.md`, `docs/`) is synchronized to this state and distinguishes implemented customer approval audit logging from unaudited operations and planned endpoints.
+The live PostgreSQL schema exists and is treated as frozen. The backend has a layered Express/TypeScript foundation and basic middleware/utilities, plus customer registration, login, logout, `GET /api/auth/me`, DB-session-validated authentication middleware, employee/admin customer listing and details endpoints, employee-only audited customer approval/rejection, employee-only audited bank account opening (`POST /api/accounts`), role-scoped bank account listing/details (`GET /api/accounts`, `GET /api/accounts/:account_id`), and employee-only audited bank account status updates (`PATCH /api/accounts/:account_id/status` for freeze/activate/close). Financial transactions and other business feature endpoints are not implemented yet. Only `docs/DEVELOPMENT_STATUS.md` was updated for Phase 5.
 
 ## 1. Completed and Verified
 
@@ -32,6 +32,10 @@ The live PostgreSQL schema exists and is treated as frozen. The backend has a la
 | Customer details endpoint (`GET /api/customers/:customer_id`) | Implemented in code (not runtime-verified against DB) | Route protected by `auth` + `authorize(EMPLOYEE, ADMIN)`; validates positive BIGINT string ID; returns safe customer profile/approval fields or existing `NotFoundError`; no DB/runtime integration test executed |
 | Customer approval endpoint (`PATCH /api/customers/:customer_id/approval`) | Implemented in code (not runtime-verified against DB) | Route protected by `auth` + `authorize(EMPLOYEE)` (ADMIN/CUSTOMER forbidden); strict body accepts only `approval_status` `APPROVED`/`REJECTED`; transactional conditional `UPDATE customers ... FROM employees` resolves reviewer from `employees.user_id` and sets `reviewed_by`/`reviewed_at`; inserts `audit_logs` row (`user_id`, action, `entity_type='CUSTOMERS'`, `entity_id`, `details`, `created_at` default) in the same transaction; `409 ConflictError` for non-PENDING; no DB/runtime integration test executed |
 | Customer approval audit logging | Implemented in code (not runtime-verified against DB) | Successful approval/rejection inserts `audit_logs` in the same DB transaction as the customer update; failed/no-update paths roll back and create no audit row; no DB/runtime integration test executed |
+| Bank account opening (`POST /api/accounts`) | Implemented in code (not runtime-verified against DB) | Route protected by `auth` + `authorize(EMPLOYEE)` (`ADMIN`/`CUSTOMER` forbidden); strict body (`customer_id`, `account_type_id`); locks customer row with `FOR UPDATE OF c`, enforces `APPROVED` + `ACTIVE` user, validates `account_types` & `employees`, enforces single non-closed account rule, generates 16-digit `crypto` account number with savepoint collision retries, inserts `bank_accounts` + `audit_logs` (`ACCOUNT_OPENED`, `BANK_ACCOUNTS`) in one DB transaction; no DB/runtime integration test executed |
+| Bank account listing (`GET /api/accounts`) | Implemented in code (not runtime-verified against DB) | Route protected by `auth` + `authorize(CUSTOMER, EMPLOYEE, ADMIN)`; `CUSTOMER` sees only own accounts (including closed) and is forbidden (`403`) from querying another `customer_id`; `EMPLOYEE`/`ADMIN` see all accounts with optional `customer_id`/`status`/`page`/`page_size`/`order` filters; no DB/runtime integration test executed |
+| Bank account details (`GET /api/accounts/:account_id`) | Implemented in code (not runtime-verified against DB) | Route protected by `auth` + `authorize(CUSTOMER, EMPLOYEE, ADMIN)`; validates positive BIGINT string `account_id`; returns safe account fields (`account_type` nested, `balance` decimal string) or `404`; enforces `CUSTOMER` ownership (`403` for other customers' accounts); no DB/runtime integration test executed |
+| Bank account status update (`PATCH /api/accounts/:account_id/status`) | Implemented in code (not runtime-verified against DB) | Route protected by `auth` + `authorize(EMPLOYEE)` (`ADMIN`/`CUSTOMER` forbidden); strict body accepts `status` (`ACTIVE`/`FROZEN`/`CLOSED`); locks `bank_accounts` row (`FOR UPDATE OF ba`) in one transaction; enforces allowed transitions (`ACTIVE`↔`FROZEN`, `ACTIVE`/`FROZEN`→`CLOSED`; rejects `CLOSED`→any and same-status transitions with `409`); closing verifies `balance = 0` and no `PENDING` transactions and sets `closed_at = CURRENT_TIMESTAMP`; inserts `audit_logs` (`ACCOUNT_FROZEN`/`ACCOUNT_ACTIVATED`/`ACCOUNT_CLOSED`, `BANK_ACCOUNTS`) in the same transaction; no DB/runtime integration test executed |
 | TypeScript compilation | Passes (latest check) | `.\node_modules\.bin\tsc.cmd --noEmit` exit 0 |
 | Production build | Passes (latest check) | `cmd /c npm run build` exit 0 |
 | Test script | Stub only | `npm test` => `echo "No tests configured" && exit 1` |
@@ -40,24 +44,24 @@ The live PostgreSQL schema exists and is treated as frozen. The backend has a la
 
 | Area | Status | Notes |
 | --- | --- | --- |
-| Layered architecture | Partially implemented | Structure exists; authentication and customer modules are implemented; feature modules beyond these remain placeholders |
+| Layered architecture | Partially implemented | Structure exists; authentication, customer, and bank account opening/read modules are implemented; remaining feature modules stay placeholders |
 | Auth foundation | Partially implemented | JWT/password utilities, customer registration, login, logout, `GET /api/auth/me`, and DB-session-backed auth middleware exist; session activity updates and employee/admin creation are not implemented |
 | Customer management | Partially implemented | Employee/admin customer listing and details endpoints and employee-only audited approval/rejection exist; other customer operations are not implemented |
-| Audit logging | Partially implemented | Successful customer approval/rejection writes `audit_logs` atomically with the customer update; other operations do not yet write audit logs |
+| Bank accounts | Implemented in code (not runtime-verified against DB) | Employee-only audited account opening (`POST /api/accounts`), role-scoped listing/details (`GET /api/accounts`, `GET /api/accounts/:account_id`), and employee-only audited status updates (`PATCH /api/accounts/:account_id/status` for freeze/activate/close) are implemented in code |
+| Audit logging | Partially implemented | Successful customer approval/rejection, bank account opening, and bank account status updates write `audit_logs` atomically with their primary writes; other operations do not yet write audit logs |
 | Error handling | Partially implemented | Active global handler exists; `src/middlewares/error.middleware.ts` and `src/errors/error-codes.ts` are empty placeholders |
-| API contract | Partially implemented | Health/error shapes exist; registration, login, logout, `GET /api/auth/me`, customer listing, customer details, and customer approval success use `{status:"success",data}`; no finalized envelope/versioning decision |
-| Validation | Partially implemented | Generic Zod middleware exists; auth and customer schemas exist; other feature schemas not implemented |
+| API contract | Partially implemented | Health/error shapes exist; registration, login, logout, `GET /api/auth/me`, customer endpoints, and bank account endpoints use `{status:"success",data}`; no finalized envelope/versioning decision |
+| Validation | Partially implemented | Generic Zod middleware exists; auth, customer, and bank account schemas exist; other feature schemas not implemented |
 
 ## 3. Not Implemented
 
 - Authentication features beyond customer registration, login, logout, and `GET /api/auth/me` (no refresh-token flow)
 - User/customer/employee management endpoints (beyond customer self-registration, customer listing, customer details, and customer approval/rejection)
-- Bank account endpoints
 - Deposit/withdrawal/transfer endpoints
 - Reversal endpoints
 - Ledger/journal posting logic
 - Fee/limit enforcement logic
-- Audit logging beyond customer approval/rejection
+- Audit logging beyond customer approval/rejection, bank account opening, and bank account status updates
 - Failed-attempt logging implementation
 - Session management beyond login/logout persistence and request validation (last-activity updates)
 - Beneficiaries endpoints
@@ -81,14 +85,15 @@ The live PostgreSQL schema exists and is treated as frozen. The backend has a la
 - **Customer listing/details not runtime-verified against live DB:** implementations compile and build, but no DB-connected execution/integration test was run.
 - **Customer approval/rejection not runtime-verified against live DB:** implementation compiles and builds, but no DB-connected execution/integration test was run.
 - **Customer approval audit logging not runtime-verified against live DB:** transactional update + `audit_logs` insert compiles and builds, but no DB-connected execution/integration test was run.
-- **Limited protected-endpoint coverage:** protected endpoints are `GET /api/auth/me`, `GET /api/customers`, `GET /api/customers/:customer_id`, and `PATCH /api/customers/:customer_id/approval`; logout verifies the JWT independently for idempotency, and `sessions.last_activity_at` updates remain PROPOSED (no DB trigger).
-- **Doc synchronization:** `AGENTS.md` and `docs/` were synchronized to describe customer management and the customer-approval-only audit logging scope; remaining endpoints/operations stay marked Planned/PROPOSED. (No code or DB changes were made by the docs review.)
+- **Bank account endpoints not runtime-verified against live DB:** `POST /api/accounts`, `GET /api/accounts`, `GET /api/accounts/:account_id`, and `PATCH /api/accounts/:account_id/status` compile and build, but no DB-connected execution/integration test was run.
+- **Limited protected-endpoint coverage:** protected endpoints are `GET /api/auth/me`, `GET /api/customers`, `GET /api/customers/:customer_id`, `PATCH /api/customers/:customer_id/approval`, `POST /api/accounts`, `GET /api/accounts`, `GET /api/accounts/:account_id`, and `PATCH /api/accounts/:account_id/status`; logout verifies the JWT independently for idempotency, and `sessions.last_activity_at` updates remain PROPOSED (no DB trigger).
+- **Doc synchronization:** `AGENTS.md` and `docs/` were synchronized through Phase 5 (Bank Accounts) to describe implemented customer management and bank account endpoints and their transactional audit logging; remaining endpoints/operations stay marked Planned/PROPOSED. (No code or DB changes were made by the docs sync.)
 
 ## 5. Next Recommended Steps
 
 1. Evaluate and implement `sessions.last_activity_at` updates if approved (no DB trigger).
 2. Finalize minimal API contract (response envelope, error format, auth transport confirmation, session/JWT relationship).
-3. Add repository/service patterns only as needed for the next slice (no overengineering).
+3. Add repository/service patterns only as needed for the next slice (no overengineering); ensure future financial operations lock affected `bank_accounts` rows (`SELECT ... FOR UPDATE`) and verify `status = 'ACTIVE'` inside the transaction.
 4. Add tests/framework only when approved; until then, report manual verification honestly.
 
 ## 6. Login Implementation (this task)
@@ -178,3 +183,40 @@ The live PostgreSQL schema exists and is treated as frozen. The backend has a la
 - **Verified:** TypeScript typecheck (`.\node_modules\.bin\tsc.cmd --noEmit`) exit 0; production build (`cmd /c npm run build`) exit 0; `git diff --check` exit 0; source review of transaction/rollback and audit SQL.
 - **Not verified:** no runtime DB execution/integration test was performed; `npm test` remains a stub.
 - **Remaining limitations:** approval/audit behavior is not runtime-verified against live PostgreSQL; other operations do not yet write audit logs; no audit-log read endpoint is implemented.
+
+## 13. Bank Accounts Opening and Read Endpoints Implementation (Phase 5 — Part 1)
+
+- **Status:** `POST /api/accounts`, `GET /api/accounts`, and `GET /api/accounts/:account_id` are implemented in code; not runtime-verified against PostgreSQL. Account status changes (freeze/unfreeze/close) are **not implemented yet**.
+- **Files changed:** `src/constants/status.ts`, `src/validators/accounts.validator.ts`, `src/repositories/accounts.repository.ts`, `src/services/accounts.service.ts`, `src/controllers/accounts.controller.ts`, `src/routes/accounts.routes.ts`, `src/routes/index.ts`, `docs/DEVELOPMENT_STATUS.md`.
+- **Authorization:**
+  - `POST /api/accounts`: `auth` + `authorize(UserRole.EMPLOYEE)` (`ADMIN` and `CUSTOMER` forbidden). `opened_by_employee_id` is resolved from `req.user.id` via `employees.user_id`, never client input.
+  - `GET /api/accounts`: `auth` + `authorize(UserRole.CUSTOMER, UserRole.EMPLOYEE, UserRole.ADMIN)`. `CUSTOMER` is restricted to own accounts (including `CLOSED`) and gets `403` if querying another `customer_id`; `EMPLOYEE` and `ADMIN` can list all accounts with optional filters (`customer_id`, `status`, `page`, `page_size`, `order`).
+  - `GET /api/accounts/:account_id`: `auth` + `authorize(UserRole.CUSTOMER, UserRole.EMPLOYEE, UserRole.ADMIN)`. `CUSTOMER` can view only own accounts (`403` otherwise); `EMPLOYEE` and `ADMIN` can view any existing account; missing account returns `404`.
+- **Opening transaction, locking, and collision handling:**
+  - `createBankAccount` runs in one DB transaction (`BEGIN` / `COMMIT` / `ROLLBACK` + `client.release()` in `finally`).
+  - Locks the customer row with `SELECT ... FROM customers c INNER JOIN users u ... WHERE c.user_id = $1::bigint FOR UPDATE OF c`.
+  - Verifies customer exists (`404`), `approval_status = 'APPROVED'` (`409`), `users.status = 'ACTIVE'` (`409`), `account_types` entry exists (`404`), acting `employees` record exists (`403`), and no existing non-`CLOSED` account exists (`409`).
+  - Generates a 16-digit numeric `account_number` using `crypto.randomInt`. Inside the transaction, `SAVEPOINT insert_bank_account` handles `23505` on `bank_accounts_account_number_key` by rolling back to the savepoint and retrying up to 5 times, while `23505` on `uq_bank_accounts_one_nonclosed_per_customer` immediately rolls back and returns `409 ConflictError`.
+- **Audit logging:** inserts `audit_logs` (`user_id` = employee user ID, `action = 'ACCOUNT_OPENED'`, `entity_type = 'BANK_ACCOUNTS'`, `entity_id` = new `account_id`, `details` with account/customer/type/status/balance metadata) inside the same transaction; any audit failure rolls back account creation.
+- **Verified:** TypeScript typecheck (`.\node_modules\.bin\tsc.cmd --noEmit`) exit 0; production build (`cmd /c npm run build`) exit 0; `git diff --check` exit 0.
+- **Not verified:** no runtime DB execution/integration test was performed; `npm test` remains a stub.
+- **Remaining limitations:** bank account opening/read endpoints are not runtime-verified against live PostgreSQL (status transitions implemented in Section 14).
+
+## 14. Bank Account Status Update Endpoint Implementation (Phase 5 — Part 2)
+
+- **Status:** `PATCH /api/accounts/:account_id/status` is implemented in code; not runtime-verified against PostgreSQL.
+- **Files changed:** `src/validators/accounts.validator.ts`, `src/repositories/accounts.repository.ts`, `src/services/accounts.service.ts`, `src/controllers/accounts.controller.ts`, `src/routes/accounts.routes.ts`, `docs/DEVELOPMENT_STATUS.md`.
+- **Authorization:** route protected by `auth` + `authorize(UserRole.EMPLOYEE)` (`ADMIN` and `CUSTOMER` forbidden with `403`). Acting employee ID is resolved from `req.user.id` via `employees.user_id`.
+- **Validation:** `account_id` validated as positive BIGINT string; strict body accepts only `status` = `ACTIVE` | `FROZEN` | `CLOSED`.
+- **Transaction, locking, and state rules:**
+  - `updateBankAccountStatus` runs inside one DB transaction (`BEGIN` / `COMMIT` / `ROLLBACK` + `client.release()` in `finally`).
+  - Locks target row using `SELECT ... FROM bank_accounts ba INNER JOIN account_types at ... WHERE ba.account_id = $1::bigint FOR UPDATE OF ba`.
+  - Missing account returns `404 NotFoundError`.
+  - Allowed transitions: `ACTIVE`→`FROZEN`, `FROZEN`→`ACTIVE`, `ACTIVE`→`CLOSED`, `FROZEN`→`CLOSED`.
+  - `CLOSED`→any and same-status (`ACTIVE`→`ACTIVE`, `FROZEN`→`FROZEN`) return `409 ConflictError` with no audit entry.
+  - Closing (`CLOSED`) enforces exact zero balance (`ba.balance = 0`) and no `PENDING` transactions (`source_account_id` or `destination_account_id`) on the checked-out client, otherwise `409 ConflictError`.
+  - Updates `status` and sets `closed_at = CURRENT_TIMESTAMP` for `CLOSED` or `NULL` otherwise.
+- **Audit logging:** inserts `audit_logs` (`user_id` = acting employee user ID, `action` = `ACCOUNT_FROZEN` | `ACCOUNT_ACTIVATED` | `ACCOUNT_CLOSED`, `entity_type = 'BANK_ACCOUNTS'`, `entity_id = account_id`, `details` with `account_id`, `account_number`, `previous_status`, `new_status`, `updated_by_employee_id`, `updated_at`, `closed_at`) in the same transaction; failure rolls back the status update.
+- **Verified:** TypeScript typecheck (`.\node_modules\.bin\tsc.cmd --noEmit`) exit 0; production build (`cmd /c npm run build`) exit 0; `git diff --check` exit 0.
+- **Not verified:** no runtime DB execution/integration test was performed; `npm test` remains a stub.
+- **Remaining limitations:** status transitions and audit logging are not runtime-verified against live PostgreSQL.

@@ -65,6 +65,13 @@ Rules:
 - A closed account cannot be used for new financial operations.
 - Overdrafts are not allowed.
 
+Approved and implemented rules (source-verified; not runtime-verified against live PostgreSQL):
+
+- **Permissions:** Only `EMPLOYEE` can open accounts (`POST /api/accounts`) or change account status (`PATCH /api/accounts/:account_id/status`); `ADMIN` and `CUSTOMER` are forbidden (`403`). `CUSTOMER` can view only their own accounts (including `CLOSED`); `EMPLOYEE` and `ADMIN` can view all accounts and account details.
+- **Account opening:** Requires an existing `APPROVED` customer whose `users.status` is `ACTIVE` (`SUSPENDED` customers are rejected with `409`), a valid `account_types` ID (`account_type_id`), and an acting employee resolved from `req.user.id` via `employees.user_id`. The backend generates a random 16-digit numeric `account_number` using Node.js `crypto` (retrying on `account_number` collisions via savepoint, while rejecting duplicate non-closed customer accounts with `409`). New accounts start `ACTIVE` with balance `0.00` and `closed_at = null`.
+- **Status transitions and closing:** Allowed transitions are `ACTIVE` ↔ `FROZEN` (`closed_at` stays `null`) and `ACTIVE` / `FROZEN` → `CLOSED` (sets `closed_at = CURRENT_TIMESTAMP`). `CLOSED` → any status and same-status transitions are rejected (`409`). Closing a `FROZEN` account directly is permitted when `balance = 0.00` and no `PENDING` transactions reference the account as `source_account_id` or `destination_account_id`.
+- **Atomicity and audit logging:** Opening locks the customer row (`FOR UPDATE`) and status updates lock the `bank_accounts` row (`FOR UPDATE`) inside one DB transaction; successful operations insert `audit_logs` (`entity_type = 'BANK_ACCOUNTS'`, actions `ACCOUNT_OPENED`, `ACCOUNT_FROZEN`, `ACCOUNT_ACTIVATED`, `ACCOUNT_CLOSED`) in the same transaction, and any failure rolls back both changes.
+
 ## 5. Financial Transactions
 
 Transaction types:
@@ -158,6 +165,7 @@ The backend is responsible for enforcing journal balance because the current dat
 
 - Concurrent operations must not cause negative balances.
 - Use appropriate database transactions and row locking.
+- Future financial operations (deposits, withdrawals, transfers, reversals) must lock affected `bank_accounts` rows with `SELECT ... FOR UPDATE` and verify `status = 'ACTIVE'` inside the transaction to avoid race conditions with concurrent status changes or account closures.
 - Idempotency keys must prevent duplicate execution of supported requests.
 - A failed request must not leave partial financial changes.
 

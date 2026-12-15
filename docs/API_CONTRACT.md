@@ -683,18 +683,18 @@ Note: `reviewed_by` is the reviewing employee's `employees.user_id` (BIGINT stri
 ### A. Endpoint Information
 
 - **Method/URL:** `POST /api/accounts`
-- **Description:** Open a bank account for an approved customer.
+- **Description:** Open a bank account for an approved, active customer.
 - **Auth:** Yes.
-- **Authorization:** EMPLOYEE or ADMIN (**TBD** exact matrix).
-- **Status:** Planned.
+- **Authorization:** EMPLOYEE only (`ADMIN` and `CUSTOMER` forbidden with `403`).
+- **Status:** Implemented (in code; not runtime-verified against live PostgreSQL).
 - **Status codes:** 201, 400, 401, 403, 404, 409, 500.
 
 ### B. Request
 
-Body:
+Body (strict; extra fields rejected with `400`):
 | Field | Type | Required | Validation / Notes |
 |---|---|---:|---|
-| `customer_id` | string (BIGINT) | yes | Existing approved customer (`customers.user_id`) |
+| `customer_id` | string (BIGINT) | yes | Existing approved, active customer (`customers.user_id`) |
 | `account_type_id` | string (BIGINT) | yes | Existing account type ID (`account_types.account_type_id`) |
 
 Example (illustrative IDs):
@@ -702,11 +702,11 @@ Example (illustrative IDs):
 ```json
 {
   "customer_id": "123",
-  "account_type_id": "<existing_account_type_id>"
+  "account_type_id": "1"
 }
 ```
 
-**Account number:** generated server-side by backend (approved direction for this contract correction). Do not accept client-controlled `account_number` without an explicit approved decision.
+**Account number:** 16-digit numeric string generated server-side by backend using Node.js `crypto.randomInt` (retried up to 5 times via savepoint on `bank_accounts_account_number_key` collision). Client-supplied `account_number`, `balance`, `status`, `opened_by_employee_id`, or `closed_at` are rejected.
 
 ### C. Successful Response (201)
 
@@ -716,10 +716,10 @@ Example (illustrative IDs):
   "data": {
     "account": {
       "account_id": "55",
-      "account_number": "ACC-000123",
+      "account_number": "1234567890123456",
       "customer_id": "123",
       "account_type": {
-        "account_type_id": "<account_type_id>",
+        "account_type_id": "1",
         "name": "SAVINGS"
       },
       "opened_by_employee_id": "10",
@@ -732,28 +732,30 @@ Example (illustrative IDs):
 }
 ```
 
-Notes: `opened_by_employee_id` is the employee's `employees.user_id` (BIGINT string), resolved from the authenticated user; not a client-supplied value. `balance` is a decimal string (PROPOSED convention).
+Notes: `opened_by_employee_id` is the employee's `employees.user_id` (BIGINT string), resolved from the authenticated user; not a client-supplied value. `balance` is a decimal string.
 
 ### D. Errors
 
-- 400 invalid input.
-- 401/403 auth errors.
-- 404 customer/account type not found.
-- 409 conflict: customer not approved (PROPOSED), customer already has non-closed account (`uq_bank_accounts_one_nonclosed_per_customer`), duplicate generated account number (retry/regenerate; implementation detail).
+- 400 invalid input / unknown extra fields.
+- 401/403 auth or role errors (`ADMIN`/`CUSTOMER` forbidden).
+- 404 customer or account type not found.
+- 409 conflict: customer not `APPROVED`, customer `users.status` is `SUSPENDED`, or customer already has non-closed account (`uq_bank_accounts_one_nonclosed_per_customer`).
 
 ### E. Business Rules
 
-- Customer must be APPROVED before account opening.
-- At most one non-closed account per customer (DB partial unique index).
-- New account starts ACTIVE with balance 0.00 (schema defaults).
+- Customer must be `APPROVED` and `users.status = 'ACTIVE'` before account opening.
+- At most one non-closed account per customer (enforced in code and by DB partial unique index `uq_bank_accounts_one_nonclosed_per_customer`).
+- New account starts `ACTIVE` with balance `"0.00"` and `closed_at = null`.
 - `opened_by_employee_id` must be the acting employee (resolved via `employees.user_id = authenticated user id`).
+- Inserts an `audit_logs` row (`action = 'ACCOUNT_OPENED'`, `entity_type = 'BANK_ACCOUNTS'`) in the same transaction; any audit failure rolls back account creation.
 
 ### F. Database Impact
 
-- Reads: `customers`, `users`, `account_types`, `employees`.
-- Inserts: `bank_accounts`.
+- Locks: `customers` row (`FOR UPDATE OF c`).
+- Reads: `customers`, `users`, `account_types`, `employees`, `bank_accounts`.
+- Inserts: `bank_accounts`, `audit_logs`.
 - Updates: none.
-- Transaction: recommended.
+- Transaction: **required** (`BEGIN`/`COMMIT`/`ROLLBACK` with `SAVEPOINT` for account number collisions).
 
 ---
 
@@ -764,18 +766,19 @@ Notes: `opened_by_employee_id` is the employee's `employees.user_id` (BIGINT str
 - **Method/URL:** `GET /api/accounts`
 - **Description:** List bank accounts (role-scoped).
 - **Auth:** Yes.
-- **Authorization:** CUSTOMER sees own accounts only; EMPLOYEE/ADMIN list scope TBD.
-- **Status:** Planned.
+- **Authorization:** `CUSTOMER` sees own accounts only (including `CLOSED`; passing another `customer_id` returns `403`); `EMPLOYEE` and `ADMIN` see all accounts.
+- **Status:** Implemented (in code; not runtime-verified against live PostgreSQL).
 - **Status codes:** 200, 400, 401, 403, 500.
 
 ### B. Request
 
-Query params (PROPOSED):
+Query params:
 | Param | Type | Notes |
 |---|---|---|
-| `customer_id` | string BIGINT | EMPLOYEE/ADMIN only (TBD) |
+| `customer_id` | string BIGINT | Optional filter for `EMPLOYEE`/`ADMIN`; `CUSTOMER` querying another ID receives `403` |
 | `status` | enum | `ACTIVE` \| `FROZEN` \| `CLOSED` |
-| `page`, `page_size` | int | pagination |
+| `page`, `page_size` | int | `page >= 1` (default `1`), `page_size` `1..100` (default `20`) |
+| `sort`, `order` | enum | `sort=opened_at` (default), `order=asc\|desc` (default `desc`) |
 
 ### C. Successful Response (200)
 
@@ -786,10 +789,10 @@ Query params (PROPOSED):
     "items": [
       {
         "account_id": "55",
-        "account_number": "ACC-000123",
+        "account_number": "1234567890123456",
         "customer_id": "123",
         "account_type": {
-          "account_type_id": "<account_type_id>",
+          "account_type_id": "1",
           "name": "SAVINGS"
         },
         "balance": "0.00",
@@ -811,16 +814,16 @@ Query params (PROPOSED):
 ### D. Errors
 
 - 400 invalid query.
-- 401/403 auth.
+- 401/403 auth or ownership/role violation.
 
 ### E. Business Rules
 
-- CUSTOMER must not see other customers' accounts.
-- Sensitive/internal fields limited to business-needed data.
+- `CUSTOMER` must not see other customers' accounts.
+- Sensitive/internal fields (such as `opened_by_employee_id`) are omitted from read items.
 
 ### F. Database Impact
 
-- Reads: `bank_accounts`, `account_types`, `customers`.
+- Reads: `bank_accounts`, `account_types`.
 - Writes: none.
 
 ---
@@ -832,31 +835,31 @@ Query params (PROPOSED):
 - **Method/URL:** `GET /api/accounts/:account_id`
 - **Description:** Get bank account details.
 - **Auth:** Yes.
-- **Authorization:** Owner CUSTOMER or EMPLOYEE/ADMIN (TBD).
-- **Status:** Planned.
+- **Authorization:** Owner `CUSTOMER` (`403` for other customers' accounts) or `EMPLOYEE`/`ADMIN`.
+- **Status:** Implemented (in code; not runtime-verified against live PostgreSQL).
 - **Status codes:** 200, 400, 401, 403, 404, 500.
 
 ### B. Request
 
-Path: `account_id` (string BIGINT).
+Path: `account_id` (positive BIGINT string).
 
 ### C. Successful Response (200)
 
-Same account object as C-10 item.
+Same account object shape as C-10 item (`{ "status": "success", "data": { "account": { ... } } }`).
 
 ### D. Errors
 
 - 400 invalid id.
-- 401/403 auth.
-- 404 not found.
+- 401/403 auth or ownership violation.
+- 404 account not found.
 
 ### E. Business Rules
 
-- Ownership/role check required.
+- Ownership check required for `CUSTOMER`.
 
 ### F. Database Impact
 
-- Reads: `bank_accounts`, `account_types`, `customers`.
+- Reads: `bank_accounts`, `account_types`.
 
 ---
 
@@ -1377,11 +1380,14 @@ Note: `total_amount` is calculated (`amount + fee_amount`), not a DB column.
 
 - Read `journal_entries` + `journal_entry_lines` + `ledger_accounts` for a transaction; restricted to EMPLOYEE/ADMIN (TBD).
 
-### A-12 PATCH /api/accounts/:account_id/status (Planned)
+### A-12 PATCH /api/accounts/:account_id/status (Implemented in code; not runtime-verified against live PostgreSQL)
 
-- Body: `{ "status": "FROZEN" | "ACTIVE" | "CLOSED" }` (PROPOSED).
-- Closing requires zero balance and no pending transactions (business rule). Freeze/unfreeze rules TBD.
-- DB: reads `bank_accounts` (+ pending tx checks); updates `bank_accounts`.
+- **Authorization:** `EMPLOYEE` only (`ADMIN` and `CUSTOMER` forbidden with `403`). Acting employee ID is resolved via `employees.user_id = req.user.id`.
+- **Body (strict):** `{ "status": "ACTIVE" | "FROZEN" | "CLOSED" }`.
+- **Allowed transitions:** `ACTIVE` ↔ `FROZEN` (`closed_at` stays `null`) and `ACTIVE` / `FROZEN` → `CLOSED` (`closed_at = CURRENT_TIMESTAMP`). `CLOSED` → any status and same-status transitions return `409`.
+- **Closing preconditions:** requires exact zero balance (`ba.balance = 0`) and no `PENDING` transactions (`source_account_id` or `destination_account_id`), otherwise `409`.
+- **Response (`200`):** `{ "status": "success", "data": { "account": ... } }` (same account shape as C-10 item).
+- **DB & Audit:** runs in one transaction locking the account row (`FOR UPDATE OF ba`); updates `bank_accounts` and inserts `audit_logs` (`entity_type = 'BANK_ACCOUNTS'`, `action` = `ACCOUNT_FROZEN` | `ACCOUNT_ACTIVATED` | `ACCOUNT_CLOSED`); failed `404`/`409` paths write no audit record.
 
 ## 5. Error Catalog (reference; messages mostly PROPOSED except implemented cases)
 
@@ -1420,7 +1426,8 @@ Note: `total_amount` is calculated (`amount + fee_amount`), not a DB column.
 - `transactions.total_amount` does not exist in DB; if returned by API it is a calculated field (`amount + fee_amount` for normal debit/credit semantics as documented per endpoint).
 - `validate_transaction_consistency()` exists in DB but is not trigger-attached; backend must enforce equivalent transaction-shape rules.
 - Failed login-attempt logging is deferred. Financial-operation failure logging through `failed_attempts` is not yet implemented unless current source code proves otherwise. Do not describe proposed logging as existing implemented behavior.
-- Customer approval audit logging is implemented only for successful `PATCH /api/customers/:customer_id/approval` (C-08): one `audit_logs` row (`CUSTOMER_APPROVED`/`CUSTOMER_REJECTED`) is inserted atomically with the customer update. No other operation writes audit logs yet, and no audit-log read endpoint is implemented (`A-08` remains Planned).
+- Audit logging is implemented for successful `PATCH /api/customers/:customer_id/approval` (`CUSTOMER_APPROVED`/`CUSTOMER_REJECTED`, `CUSTOMERS`), `POST /api/accounts` (`ACCOUNT_OPENED`, `BANK_ACCOUNTS`), and `PATCH /api/accounts/:account_id/status` (`ACCOUNT_FROZEN`/`ACCOUNT_ACTIVATED`/`ACCOUNT_CLOSED`, `BANK_ACCOUNTS`), inserted atomically with each primary write. Failed `404`/`409` paths and other operations write no audit logs yet, and no audit-log read endpoint is implemented (`A-08` remains Planned).
+- Future financial operations (deposits, withdrawals, transfers, reversals) must lock affected `bank_accounts` rows (`SELECT ... FOR UPDATE`) and verify `status = 'ACTIVE'` inside the transaction to prevent race conditions with concurrent status updates or closures.
 - Reversal (approved): only COMPLETED transactions can be reversed; reversal creates a separate `REVERSAL` transaction referencing the original (`reference_transaction_id`) with its own reversing journal entry; original financial fields and original journal entry remain unchanged; after successful reversal the original transaction status changes from `COMPLETED` to `REVERSED`; reversal transaction has its own status (normally `COMPLETED` on success); balance restoration + reversal records + original status update are atomic in one DB transaction; duplicate reversals prevented.
 - Daily transfer limit (50,000.00 EGP) basis is UNDECIDED (recipient amount vs sender total debit vs other definition).
 - `sessions.last_activity_at`, `users.updated_at`, and audit/failed-attempt writes have no automatic DB trigger behavior; service logic must define writes where approved (customer approval audit insertion is explicit in repository code).

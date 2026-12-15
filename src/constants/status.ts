@@ -6,6 +6,12 @@ export enum UserRole {
   ADMIN = "ADMIN",
 }
 
+export enum AccountStatus {
+  ACTIVE = "ACTIVE",
+  FROZEN = "FROZEN",
+  CLOSED = "CLOSED",
+}
+
 export enum StatusCodes {
   BAD_REQUEST = 400,
   UNAUTHORIZED = 401,
