@@ -1,0 +1,23 @@
+$kind: http-request
+name: 'Logout'
+description: 'Deletes the caller''s session (idempotent for a valid JWT with no session). Returns 401 for an invalid/expired JWT. Uses `customer_token`; replace the variable to log out another role.'
+method: POST
+url: '{{base_url}}/auth/logout'
+order: 6000
+auth:
+  type: bearer
+  credentials:
+    - key: token
+      value: '{{customer_token}}'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Status code is 200", () => pm.response.to.have.status(200));
+      pm.test("Response is JSON with success envelope", () => {
+      const json = pm.response.json();
+      pm.expect(json).to.have.property("status", "success");
+      pm.expect(json).to.have.property("data");
+      });
+
+      pm.test("Logout message returned", () => pm.expect(pm.response.json().data).to.have.property("message"));

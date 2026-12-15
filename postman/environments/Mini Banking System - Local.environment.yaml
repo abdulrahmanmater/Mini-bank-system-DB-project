@@ -1,0 +1,40 @@
+name: Mini Banking System - Local
+values:
+  - key: base_url
+    value: 'http://localhost:3000/api'
+  - key: customer_email
+    value: ''
+  - key: customer_password
+    value: ''
+  - key: employee_email
+    value: ''
+  - key: employee_password
+    value: ''
+  - key: admin_email
+    value: ''
+  - key: admin_password
+    value: ''
+  - key: customer_token
+    value: ''
+  - key: employee_token
+    value: ''
+  - key: admin_token
+    value: ''
+  - key: customer_id
+    value: ''
+  - key: account_id
+    value: ''
+  - key: account_type_id
+    value: ''
+  - key: destination_account_id
+    value: ''
+  - key: beneficiary_id
+    value: ''
+  - key: transaction_id
+    value: ''
+  - key: reversal_transaction_id
+    value: ''
+  - key: idempotency_key
+    value: ''
+  - key: last_idempotency_key
+    value: ''

@@ -1,0 +1,4 @@
+$kind: collection
+name: 'Health'
+description: 'Service health check.'
+order: 1000

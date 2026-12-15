@@ -1,0 +1,43 @@
+$kind: http-request
+name: 'Login - Admin'
+description: 'Authenticates a ADMIN user (credentials from environment variables `admin_email` / `admin_password`). On success the JWT in `data.access_token` is stored in `admin_token`. Creating a new session replaces the user''s previous one. Public endpoint.'
+method: POST
+url: '{{base_url}}/auth/login'
+order: 4000
+headers:
+  - key: 'Content-Type'
+    value: 'application/json'
+body:
+  type: json
+  content: |-
+    {
+      "email": "{{admin_email}}",
+      "password": "{{admin_password}}"
+    }
+auth:
+  type: noauth
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Status code is 200", () => pm.response.to.have.status(200));
+      pm.test("Response is JSON with success envelope", () => {
+      const json = pm.response.json();
+      pm.expect(json).to.have.property("status", "success");
+      pm.expect(json).to.have.property("data");
+      });
+
+      pm.test("Login returns access token and ADMIN user", () => {
+      const data = pm.response.json().data;
+      pm.expect(data).to.have.property("access_token").that.is.a("string").and.not.empty;
+      pm.expect(data).to.have.property("token_type", "Bearer");
+      pm.expect(data).to.have.property("expires_in");
+      pm.expect(data.user).to.have.property("role", "ADMIN");
+      });
+      if (pm.response.code === 200) {
+      const data = pm.response.json().data;
+      if (data && data.user && data.user.role === "ADMIN") {
+      pm.environment.set("admin_token", data.access_token);
+      }
+      }
+      pm.test("JWT saved to admin_token", () => pm.expect(pm.environment.get("admin_token")).to.be.a("string").and.not.empty);

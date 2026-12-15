@@ -1,0 +1,54 @@
+$kind: http-request
+name: 'Deposit'
+description: 'Role: EMPLOYEE only. Requires Idempotency-Key (UUID). Returns 201 on first execution, 200 on replay of the same key with the same payload. Saves `transaction_id`.'
+method: POST
+url: '{{base_url}}/transactions/deposits'
+order: 1000
+headers:
+  - key: 'Content-Type'
+    value: 'application/json'
+  - key: 'Idempotency-Key'
+    value: '{{idempotency_key}}'
+    description: 'UUID. Auto-generated when idempotency_key is empty.'
+body:
+  type: json
+  content: |-
+    {
+      "destination_account_id": "{{account_id}}",
+      "amount": "100.00",
+      "description": "Cash deposit"
+    }
+auth:
+  type: bearer
+  credentials:
+    - key: token
+      value: '{{employee_token}}'
+scripts:
+  - type: beforeRequest
+    language: text/javascript
+    code: |-
+      // Generate a key only when none is set. The key is kept across retries of the same
+      // logical request, and cleared after a successful first execution (HTTP 201).
+      if (!pm.environment.get("idempotency_key")) {
+      pm.environment.set("idempotency_key", crypto.randomUUID());
+      }
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Status code is 201 (created) or 200 (idempotent replay)", () => pm.expect([200, 201]).to.include(pm.response.code));
+      pm.test("Response is JSON with success envelope", () => {
+      const json = pm.response.json();
+      pm.expect(json).to.have.property("status", "success");
+      pm.expect(json).to.have.property("data");
+      });
+
+      pm.test("Transaction has transaction_id", () => pm.expect(pm.response.json().data.transaction).to.have.property("transaction_id"));
+      if ([200, 201].includes(pm.response.code)) {
+      pm.environment.set("transaction_id", pm.response.json().data.transaction.transaction_id);
+      }
+      if (pm.response.code === 201) {
+      // First execution succeeded: remember the key for replay tests, then clear it
+      // so the next logical operation gets a fresh key.
+      pm.environment.set("last_idempotency_key", pm.environment.get("idempotency_key"));
+      pm.environment.set("idempotency_key", "");
+      }

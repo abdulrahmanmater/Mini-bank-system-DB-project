@@ -1,0 +1,4 @@
+$kind: collection
+name: 'Bank Accounts'
+description: 'Account opening and management. Customers only see their own accounts.'
+order: 4000

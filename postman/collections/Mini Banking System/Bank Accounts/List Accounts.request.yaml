@@ -1,0 +1,39 @@
+$kind: http-request
+name: 'List Accounts'
+description: 'Roles: CUSTOMER (own accounts only), EMPLOYEE, ADMIN. Sorted by opened_at. Optional filters: customer_id, status (enable them in the Params tab). Uses `employee_token`; swap to `customer_token` for the customer view.'
+method: GET
+url: '{{base_url}}/accounts?page=1&page_size=20&order=desc'
+order: 2000
+queryParams:
+  - key: 'customer_id'
+    value: '{{customer_id}}'
+    description: 'Filter by customer (optional)'
+    disabled: true
+  - key: 'status'
+    value: 'ACTIVE'
+    description: 'ACTIVE | FROZEN | CLOSED (optional)'
+    disabled: true
+  - key: 'page'
+    value: '1'
+    description: 'Page number (min 1, default 1)'
+  - key: 'page_size'
+    value: '20'
+    description: 'Items per page (1-100, default 20)'
+  - key: 'order'
+    value: 'desc'
+    description: 'asc | desc (default desc)'
+auth:
+  type: bearer
+  credentials:
+    - key: token
+      value: '{{employee_token}}'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Status code is 200", () => pm.response.to.have.status(200));
+      pm.test("Response is JSON with success envelope", () => {
+      const json = pm.response.json();
+      pm.expect(json).to.have.property("status", "success");
+      pm.expect(json).to.have.property("data");
+      });

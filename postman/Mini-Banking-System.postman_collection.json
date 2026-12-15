@@ -1,0 +1,1352 @@
+{
+  "info": {
+    "_postman_id": "1837383d-dae4-4528-9878-229a911720ad",
+    "name": "Mini Banking System",
+    "description": "Postman collection for the implemented Mini Banking System API (Express 5 + PostgreSQL). See README.md for setup. Beneficiary endpoints are not implemented in the backend and therefore not included.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Health",
+      "description": "Service health check.",
+      "item": [
+        {
+          "name": "Health Check",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/health",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "health"
+              ]
+            },
+            "description": "Public. Returns `{ success: true, message: \"OK\" }` (health shape, not the standard envelope).",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Health is OK\", () => pm.expect(pm.response.json()).to.have.property(\"success\", true));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Authentication",
+      "description": "Registration, role-specific login, current user and logout. JWTs are stored automatically in environment variables.",
+      "item": [
+        {
+          "name": "Customer Registration",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/auth/register/customer",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "auth",
+                "register",
+                "customer"
+              ]
+            },
+            "description": "Public. Creates a user and customer atomically (approval_status starts as PENDING; an employee must approve before the customer can be used). No session/JWT is returned. Password: 8+ characters, max 72 bytes. date_of_birth: YYYY-MM-DD. Saves `data.user.id` to `customer_id`. Email, phone and national_id must be unique - edit them before re-running.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"full_name\": \"Sara Ahmed\",\n  \"email\": \"sara.ahmed@example.com\",\n  \"password\": \"ChangeMe123!\",\n  \"phone\": \"0500000001\",\n  \"national_id\": \"1000000001\",\n  \"date_of_birth\": \"1995-04-20\",\n  \"address\": \"12 Main Street, Cairo\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 201\", () => pm.response.to.have.status(201));",
+                  "pm.test(\"Response is JSON with success envelope\", () => {",
+                  "const json = pm.response.json();",
+                  "pm.expect(json).to.have.property(\"status\", \"success\");",
+                  "pm.expect(json).to.have.property(\"data\");",
+                  "});",
+                  "",
+                  "pm.test(\"Registered customer is PENDING\", () => {",
+                  "const user = pm.response.json().data.user;",
+                  "pm.expect(user).to.have.property(\"id\");",
+                  "pm.expect(user).to.have.property(\"role\", \"CUSTOMER\");",
+                  "pm.expect(user.customer).to.have.property(\"approval_status\", \"PENDING\");",
+                  "});",
+                  "if (pm.response.code === 201) {",
+                  "pm.environment.set(\"customer_id\", pm.response.json().data.user.id);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login - Customer",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/auth/login",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "auth",
+                "login"
+              ]
+            },
+            "description": "Authenticates a CUSTOMER user (credentials from environment variables `customer_email` / `customer_password`). On success the JWT in `data.access_token` is stored in `customer_token`. Creating a new session replaces the user's previous one. Public endpoint.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{customer_email}}\",\n  \"password\": \"{{customer_password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Response is JSON with success envelope\", () => {",
+                  "const json = pm.response.json();",
+                  "pm.expect(json).to.have.property(\"status\", \"success\");",
+                  "pm.expect(json).to.have.property(\"data\");",
+                  "});",
+                  "",
+                  "pm.test(\"Login returns access token and CUSTOMER user\", () => {",
+                  "const data = pm.response.json().data;",
+                  "pm.expect(data).to.have.property(\"access_token\").that.is.a(\"string\").and.not.empty;",
+                  "pm.expect(data).to.have.property(\"token_type\", \"Bearer\");",
+                  "pm.expect(data).to.have.property(\"expires_in\");",
+                  "pm.expect(data.user).to.have.property(\"role\", \"CUSTOMER\");",
+                  "});",
+                  "if (pm.response.code === 200) {",
+                  "const data = pm.response.json().data;",
+                  "if (data && data.user && data.user.role === \"CUSTOMER\") {",
+                  "pm.environment.set(\"customer_token\", data.access_token);",
+                  "}",
+                  "}",
+                  "pm.test(\"JWT saved to customer_token\", () => pm.expect(pm.environment.get(\"customer_token\")).to.be.a(\"string\").and.not.empty);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login - Employee",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/auth/login",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "auth",
+                "login"
+              ]
+            },
+            "description": "Authenticates a EMPLOYEE user (credentials from environment variables `employee_email` / `employee_password`). On success the JWT in `data.access_token` is stored in `employee_token`. Creating a new session replaces the user's previous one. Public endpoint.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{employee_email}}\",\n  \"password\": \"{{employee_password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Response is JSON with success envelope\", () => {",
+                  "const json = pm.response.json();",
+                  "pm.expect(json).to.have.property(\"status\", \"success\");",
+                  "pm.expect(json).to.have.property(\"data\");",
+                  "});",
+                  "",
+                  "pm.test(\"Login returns access token and EMPLOYEE user\", () => {",
+                  "const data = pm.response.json().data;",
+                  "pm.expect(data).to.have.property(\"access_token\").that.is.a(\"string\").and.not.empty;",
+                  "pm.expect(data).to.have.property(\"token_type\", \"Bearer\");",
+                  "pm.expect(data).to.have.property(\"expires_in\");",
+                  "pm.expect(data.user).to.have.property(\"role\", \"EMPLOYEE\");",
+                  "});",
+                  "if (pm.response.code === 200) {",
+                  "const data = pm.response.json().data;",
+                  "if (data && data.user && data.user.role === \"EMPLOYEE\") {",
+                  "pm.environment.set(\"employee_token\", data.access_token);",
+                  "}",
+                  "}",
+                  "pm.test(\"JWT saved to employee_token\", () => pm.expect(pm.environment.get(\"employee_token\")).to.be.a(\"string\").and.not.empty);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login - Admin",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/auth/login",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "auth",
+                "login"
+              ]
+            },
+            "description": "Authenticates a ADMIN user (credentials from environment variables `admin_email` / `admin_password`). On success the JWT in `data.access_token` is stored in `admin_token`. Creating a new session replaces the user's previous one. Public endpoint.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{admin_email}}\",\n  \"password\": \"{{admin_password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Response is JSON with success envelope\", () => {",
+                  "const json = pm.response.json();",
+                  "pm.expect(json).to.have.property(\"status\", \"success\");",
+                  "pm.expect(json).to.have.property(\"data\");",
+                  "});",
+                  "",
+                  "pm.test(\"Login returns access token and ADMIN user\", () => {",
+                  "const data = pm.response.json().data;",
+                  "pm.expect(data).to.have.property(\"access_token\").that.is.a(\"string\").and.not.empty;",
+                  "pm.expect(data).to.have.property(\"token_type\", \"Bearer\");",
+                  "pm.expect(data).to.have.property(\"expires_in\");",
+                  "pm.expect(data.user).to.have.property(\"role\", \"ADMIN\");",
+                  "});",
+                  "if (pm.response.code === 200) {",
+                  "const data = pm.response.json().data;",
+                  "if (data && data.user && data.user.role === \"ADMIN\") {",
+                  "pm.environment.set(\"admin_token\", data.access_token);",
+                  "}",
+                  "}",
+                  "pm.test(\"JWT saved to admin_token\", () => pm.expect(pm.environment.get(\"admin_token\")).to.be.a(\"string\").and.not.empty);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Current User",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/auth/me",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "auth",
+                "me"
+              ]
+            },
+            "description": "Returns the profile of the authenticated user (user_id, full_name, email, role, status, customer-only approval_status). Uses `customer_token`; replace the variable with `employee_token` or `admin_token` to check other roles.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customer_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Response is JSON with success envelope\", () => {",
+                  "const json = pm.response.json();",
+                  "pm.expect(json).to.have.property(\"status\", \"success\");",
+                  "pm.expect(json).to.have.property(\"data\");",
+                  "});",
+                  "",
+                  "pm.test(\"Profile has expected fields\", () => {",
+                  "const user = pm.response.json().data.user;",
+                  "[\"user_id\", \"full_name\", \"email\", \"role\", \"status\"].forEach((k) => pm.expect(user).to.have.property(k));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Logout",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/auth/logout",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "auth",
+                "logout"
+              ]
+            },
+            "description": "Deletes the caller's session (idempotent for a valid JWT with no session). Returns 401 for an invalid/expired JWT. Uses `customer_token`; replace the variable to log out another role.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customer_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Response is JSON with success envelope\", () => {",
+                  "const json = pm.response.json();",
+                  "pm.expect(json).to.have.property(\"status\", \"success\");",
+                  "pm.expect(json).to.have.property(\"data\");",
+                  "});",
+                  "",
+                  "pm.test(\"Logout message returned\", () => pm.expect(pm.response.json().data).to.have.property(\"message\"));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Customers",
+      "description": "Employee/Admin customer management.",
+      "item": [
+        {
+          "name": "List Customers",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/customers?approval_status=PENDING&page=1&page_size=20&order=desc",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "customers"
+              ],
+              "query": [
+                {
+                  "key": "approval_status",
+                  "value": "PENDING",
+                  "description": "PENDING | APPROVED | REJECTED",
+                  "disabled": false
+                },
+                {
+                  "key": "page",
+                  "value": "1",
+                  "description": "Page number (min 1, default 1)"
+                },
+                {
+                  "key": "page_size",
+                  "value": "20",
+                  "description": "Items per page (1-100, default 20)"
+                },
+                {
+                  "key": "order",
+                  "value": "desc",
+                  "description": "asc | desc (default desc)"
+                }
+              ]
+            },
+            "description": "Roles: EMPLOYEE, ADMIN. Paginated customer list sorted by created_at. Optional filter: approval_status (PENDING | APPROVED | REJECTED).",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{employee_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Response is JSON with success envelope\", () => {",
+                  "const json = pm.response.json();",
+                  "pm.expect(json).to.have.property(\"status\", \"success\");",
+                  "pm.expect(json).to.have.property(\"data\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Customer Details",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/customers/{{customer_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "customers",
+                "{{customer_id}}"
+              ],
+              "variable": [
+                {
+                  "key": "customer_id",
+                  "value": "{{customer_id}}"
+                }
+              ]
+            },
+            "description": "Roles: EMPLOYEE, ADMIN. Requires `customer_id` (set by Customer Registration, or set manually).",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{employee_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Response is JSON with success envelope\", () => {",
+                  "const json = pm.response.json();",
+                  "pm.expect(json).to.have.property(\"status\", \"success\");",
+                  "pm.expect(json).to.have.property(\"data\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update Customer Approval",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/customers/{{customer_id}}/approval",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "customers",
+                "{{customer_id}}",
+                "approval"
+              ]
+            },
+            "description": "Role: EMPLOYEE only. Body `approval_status` must be APPROVED or REJECTED (no other fields allowed). Audited.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"approval_status\": \"APPROVED\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{employee_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Response is JSON with success envelope\", () => {",
+                  "const json = pm.response.json();",
+                  "pm.expect(json).to.have.property(\"status\", \"success\");",
+                  "pm.expect(json).to.have.property(\"data\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Bank Accounts",
+      "description": "Account opening and management. Customers only see their own accounts.",
+      "item": [
+        {
+          "name": "Open Account",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/accounts",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "accounts"
+              ]
+            },
+            "description": "Role: EMPLOYEE only. Body: customer_id and account_type_id (positive integer strings, no extra fields). The customer should be APPROVED. Set `account_type_id` in the environment to an existing account type from your database. Saves `data.account.account_id` to `account_id`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"customer_id\": \"{{customer_id}}\",\n  \"account_type_id\": \"{{account_type_id}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{employee_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 201\", () => pm.response.to.have.status(201));",
+                  "pm.test(\"Response is JSON with success envelope\", () => {",
+                  "const json = pm.response.json();",
+                  "pm.expect(json).to.have.property(\"status\", \"success\");",
+                  "pm.expect(json).to.have.property(\"data\");",
+                  "});",
+                  "",
+                  "pm.test(\"Account returned with account_id\", () => pm.expect(pm.response.json().data.account).to.have.property(\"account_id\"));",
+                  "if (pm.response.code === 201) {",
+                  "pm.environment.set(\"account_id\", pm.response.json().data.account.account_id);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List Accounts",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/accounts?page=1&page_size=20&order=desc",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "accounts"
+              ],
+              "query": [
+                {
+                  "key": "customer_id",
+                  "value": "{{customer_id}}",
+                  "description": "Filter by customer (optional)",
+                  "disabled": true
+                },
+                {
+                  "key": "status",
+                  "value": "ACTIVE",
+                  "description": "ACTIVE | FROZEN | CLOSED (optional)",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1",
+                  "description": "Page number (min 1, default 1)"
+                },
+                {
+                  "key": "page_size",
+                  "value": "20",
+                  "description": "Items per page (1-100, default 20)"
+                },
+                {
+                  "key": "order",
+                  "value": "desc",
+                  "description": "asc | desc (default desc)"
+                }
+              ]
+            },
+            "description": "Roles: CUSTOMER (own accounts only), EMPLOYEE, ADMIN. Sorted by opened_at. Optional filters: customer_id, status (enable them in the Params tab). Uses `employee_token`; swap to `customer_token` for the customer view.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{employee_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Response is JSON with success envelope\", () => {",
+                  "const json = pm.response.json();",
+                  "pm.expect(json).to.have.property(\"status\", \"success\");",
+                  "pm.expect(json).to.have.property(\"data\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Account Details",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/accounts/{{account_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "accounts",
+                "{{account_id}}"
+              ]
+            },
+            "description": "Roles: CUSTOMER (own), EMPLOYEE, ADMIN. Requires `account_id`.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{employee_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Response is JSON with success envelope\", () => {",
+                  "const json = pm.response.json();",
+                  "pm.expect(json).to.have.property(\"status\", \"success\");",
+                  "pm.expect(json).to.have.property(\"data\");",
+                  "});",
+                  "",
+                  "pm.test(\"Account returned\", () => pm.expect(pm.response.json().data.account).to.have.property(\"account_id\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update Account Status",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/accounts/{{account_id}}/status",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "accounts",
+                "{{account_id}}",
+                "status"
+              ]
+            },
+            "description": "Role: EMPLOYEE only. Body `status`: ACTIVE | FROZEN | CLOSED. Audited.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"FROZEN\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{employee_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Response is JSON with success envelope\", () => {",
+                  "const json = pm.response.json();",
+                  "pm.expect(json).to.have.property(\"status\", \"success\");",
+                  "pm.expect(json).to.have.property(\"data\");",
+                  "});",
+                  "",
+                  "pm.test(\"Account returned\", () => pm.expect(pm.response.json().data.account).to.have.property(\"account_id\"));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Transactions",
+      "description": "Financial operations require a UUID `Idempotency-Key` header (auto-managed by scripts). Amounts are decimal strings with at most 2 decimal places.",
+      "item": [
+        {
+          "name": "Deposit",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idempotency_key}}",
+                "description": "UUID. Auto-generated when idempotency_key is empty."
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/transactions/deposits",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "transactions",
+                "deposits"
+              ]
+            },
+            "description": "Role: EMPLOYEE only. Requires Idempotency-Key (UUID). Returns 201 on first execution, 200 on replay of the same key with the same payload. Saves `transaction_id`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"destination_account_id\": \"{{account_id}}\",\n  \"amount\": \"100.00\",\n  \"description\": \"Cash deposit\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{employee_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Generate a key only when none is set. The key is kept across retries of the same",
+                  "// logical request, and cleared after a successful first execution (HTTP 201).",
+                  "if (!pm.environment.get(\"idempotency_key\")) {",
+                  "pm.environment.set(\"idempotency_key\", crypto.randomUUID());",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 201 (created) or 200 (idempotent replay)\", () => pm.expect([200, 201]).to.include(pm.response.code));",
+                  "pm.test(\"Response is JSON with success envelope\", () => {",
+                  "const json = pm.response.json();",
+                  "pm.expect(json).to.have.property(\"status\", \"success\");",
+                  "pm.expect(json).to.have.property(\"data\");",
+                  "});",
+                  "",
+                  "pm.test(\"Transaction has transaction_id\", () => pm.expect(pm.response.json().data.transaction).to.have.property(\"transaction_id\"));",
+                  "if ([200, 201].includes(pm.response.code)) {",
+                  "pm.environment.set(\"transaction_id\", pm.response.json().data.transaction.transaction_id);",
+                  "}",
+                  "if (pm.response.code === 201) {",
+                  "// First execution succeeded: remember the key for replay tests, then clear it",
+                  "// so the next logical operation gets a fresh key.",
+                  "pm.environment.set(\"last_idempotency_key\", pm.environment.get(\"idempotency_key\"));",
+                  "pm.environment.set(\"idempotency_key\", \"\");",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Withdrawal",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idempotency_key}}",
+                "description": "UUID. Auto-generated when idempotency_key is empty."
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/transactions/withdrawals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "transactions",
+                "withdrawals"
+              ]
+            },
+            "description": "Role: EMPLOYEE only. Requires Idempotency-Key (UUID). Saves `transaction_id`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"source_account_id\": \"{{account_id}}\",\n  \"amount\": \"25.00\",\n  \"description\": \"Cash withdrawal\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{employee_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Generate a key only when none is set. The key is kept across retries of the same",
+                  "// logical request, and cleared after a successful first execution (HTTP 201).",
+                  "if (!pm.environment.get(\"idempotency_key\")) {",
+                  "pm.environment.set(\"idempotency_key\", crypto.randomUUID());",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 201 (created) or 200 (idempotent replay)\", () => pm.expect([200, 201]).to.include(pm.response.code));",
+                  "pm.test(\"Response is JSON with success envelope\", () => {",
+                  "const json = pm.response.json();",
+                  "pm.expect(json).to.have.property(\"status\", \"success\");",
+                  "pm.expect(json).to.have.property(\"data\");",
+                  "});",
+                  "",
+                  "pm.test(\"Transaction has transaction_id\", () => pm.expect(pm.response.json().data.transaction).to.have.property(\"transaction_id\"));",
+                  "if ([200, 201].includes(pm.response.code)) {",
+                  "pm.environment.set(\"transaction_id\", pm.response.json().data.transaction.transaction_id);",
+                  "}",
+                  "if (pm.response.code === 201) {",
+                  "// First execution succeeded: remember the key for replay tests, then clear it",
+                  "// so the next logical operation gets a fresh key.",
+                  "pm.environment.set(\"last_idempotency_key\", pm.environment.get(\"idempotency_key\"));",
+                  "pm.environment.set(\"idempotency_key\", \"\");",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Transfer",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idempotency_key}}",
+                "description": "UUID. Auto-generated when idempotency_key is empty."
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/transactions/transfers",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "transactions",
+                "transfers"
+              ]
+            },
+            "description": "Role: CUSTOMER only (source account must belong to the caller). Requires Idempotency-Key (UUID). amount_mode: RECIPIENT_AMOUNT | TOTAL_DEBIT. Source and destination must differ. Set `destination_account_id` in the environment. Saves `transaction_id`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"source_account_id\": \"{{account_id}}\",\n  \"destination_account_id\": \"{{destination_account_id}}\",\n  \"amount\": \"10.00\",\n  \"amount_mode\": \"RECIPIENT_AMOUNT\",\n  \"description\": \"Transfer\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customer_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Generate a key only when none is set. The key is kept across retries of the same",
+                  "// logical request, and cleared after a successful first execution (HTTP 201).",
+                  "if (!pm.environment.get(\"idempotency_key\")) {",
+                  "pm.environment.set(\"idempotency_key\", crypto.randomUUID());",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 201 (created) or 200 (idempotent replay)\", () => pm.expect([200, 201]).to.include(pm.response.code));",
+                  "pm.test(\"Response is JSON with success envelope\", () => {",
+                  "const json = pm.response.json();",
+                  "pm.expect(json).to.have.property(\"status\", \"success\");",
+                  "pm.expect(json).to.have.property(\"data\");",
+                  "});",
+                  "",
+                  "pm.test(\"Transaction has transaction_id\", () => pm.expect(pm.response.json().data.transaction).to.have.property(\"transaction_id\"));",
+                  "if ([200, 201].includes(pm.response.code)) {",
+                  "pm.environment.set(\"transaction_id\", pm.response.json().data.transaction.transaction_id);",
+                  "}",
+                  "if (pm.response.code === 201) {",
+                  "// First execution succeeded: remember the key for replay tests, then clear it",
+                  "// so the next logical operation gets a fresh key.",
+                  "pm.environment.set(\"last_idempotency_key\", pm.environment.get(\"idempotency_key\"));",
+                  "pm.environment.set(\"idempotency_key\", \"\");",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List Transactions",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/transactions?page=1&page_size=20&order=desc",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "transactions"
+              ],
+              "query": [
+                {
+                  "key": "account_id",
+                  "value": "{{account_id}}",
+                  "description": "Filter by account (optional)",
+                  "disabled": true
+                },
+                {
+                  "key": "transaction_type",
+                  "value": "DEPOSIT",
+                  "description": "DEPOSIT | WITHDRAWAL | TRANSFER | REVERSAL (optional)",
+                  "disabled": true
+                },
+                {
+                  "key": "status",
+                  "value": "COMPLETED",
+                  "description": "PENDING | COMPLETED | FAILED | REVERSED (optional)",
+                  "disabled": true
+                },
+                {
+                  "key": "from",
+                  "value": "2026-01-01T00:00:00Z",
+                  "description": "ISO 8601 datetime with offset (optional)",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31T23:59:59Z",
+                  "description": "ISO 8601 datetime with offset (optional)",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1",
+                  "description": "Page number (min 1, default 1)"
+                },
+                {
+                  "key": "page_size",
+                  "value": "20",
+                  "description": "Items per page (1-100, default 20)"
+                },
+                {
+                  "key": "order",
+                  "value": "desc",
+                  "description": "asc | desc (default desc)"
+                }
+              ]
+            },
+            "description": "Roles: CUSTOMER (own), EMPLOYEE, ADMIN. Sorted by created_at. Enable optional filters in the Params tab. Uses `employee_token`; swap to `customer_token` for the customer view.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{employee_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Response is JSON with success envelope\", () => {",
+                  "const json = pm.response.json();",
+                  "pm.expect(json).to.have.property(\"status\", \"success\");",
+                  "pm.expect(json).to.have.property(\"data\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Transaction Details",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/transactions/{{transaction_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "transactions",
+                "{{transaction_id}}"
+              ]
+            },
+            "description": "Roles: CUSTOMER (own), EMPLOYEE, ADMIN. Requires `transaction_id`.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{employee_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Response is JSON with success envelope\", () => {",
+                  "const json = pm.response.json();",
+                  "pm.expect(json).to.have.property(\"status\", \"success\");",
+                  "pm.expect(json).to.have.property(\"data\");",
+                  "});",
+                  "",
+                  "pm.test(\"Transaction returned\", () => pm.expect(pm.response.json().data.transaction).to.have.property(\"transaction_id\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reverse Transaction",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idempotency_key}}",
+                "description": "UUID. Auto-generated when idempotency_key is empty."
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/transactions/{{transaction_id}}/reversal",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "transactions",
+                "{{transaction_id}}",
+                "reversal"
+              ]
+            },
+            "description": "Role: EMPLOYEE only. Reverses the transaction in `transaction_id`. Requires Idempotency-Key (UUID) and a `reason` (1-255 chars). Saves the new reversal transaction's id to `reversal_transaction_id` (does not overwrite `transaction_id`).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"Customer dispute\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{employee_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Generate a key only when none is set. The key is kept across retries of the same",
+                  "// logical request, and cleared after a successful first execution (HTTP 201).",
+                  "if (!pm.environment.get(\"idempotency_key\")) {",
+                  "pm.environment.set(\"idempotency_key\", crypto.randomUUID());",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 201 (created) or 200 (idempotent replay)\", () => pm.expect([200, 201]).to.include(pm.response.code));",
+                  "pm.test(\"Response is JSON with success envelope\", () => {",
+                  "const json = pm.response.json();",
+                  "pm.expect(json).to.have.property(\"status\", \"success\");",
+                  "pm.expect(json).to.have.property(\"data\");",
+                  "});",
+                  "",
+                  "pm.test(\"Transaction has transaction_id\", () => pm.expect(pm.response.json().data.transaction).to.have.property(\"transaction_id\"));",
+                  "if ([200, 201].includes(pm.response.code)) {",
+                  "pm.environment.set(\"reversal_transaction_id\", pm.response.json().data.transaction.transaction_id);",
+                  "}",
+                  "if (pm.response.code === 201) {",
+                  "// First execution succeeded: remember the key for replay tests, then clear it",
+                  "// so the next logical operation gets a fresh key.",
+                  "pm.environment.set(\"last_idempotency_key\", pm.environment.get(\"idempotency_key\"));",
+                  "pm.environment.set(\"idempotency_key\", \"\");",
+                  "}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "auth": {
+    "type": "noauth"
+  },
+  "variable": []
+}

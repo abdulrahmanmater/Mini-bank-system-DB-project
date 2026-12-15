@@ -1,0 +1,4 @@
+$kind: collection
+name: 'Customers'
+description: 'Employee/Admin customer management.'
+order: 3000

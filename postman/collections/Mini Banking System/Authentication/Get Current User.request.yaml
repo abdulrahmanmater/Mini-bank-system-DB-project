@@ -1,0 +1,26 @@
+$kind: http-request
+name: 'Get Current User'
+description: 'Returns the profile of the authenticated user (user_id, full_name, email, role, status, customer-only approval_status). Uses `customer_token`; replace the variable with `employee_token` or `admin_token` to check other roles.'
+method: GET
+url: '{{base_url}}/auth/me'
+order: 5000
+auth:
+  type: bearer
+  credentials:
+    - key: token
+      value: '{{customer_token}}'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Status code is 200", () => pm.response.to.have.status(200));
+      pm.test("Response is JSON with success envelope", () => {
+      const json = pm.response.json();
+      pm.expect(json).to.have.property("status", "success");
+      pm.expect(json).to.have.property("data");
+      });
+
+      pm.test("Profile has expected fields", () => {
+      const user = pm.response.json().data.user;
+      ["user_id", "full_name", "email", "role", "status"].forEach((k) => pm.expect(user).to.have.property(k));
+      });

@@ -1,0 +1,4 @@
+$kind: collection
+name: 'Transactions'
+description: 'Financial operations require a UUID `Idempotency-Key` header (auto-managed by scripts). Amounts are decimal strings with at most 2 decimal places.'
+order: 5000

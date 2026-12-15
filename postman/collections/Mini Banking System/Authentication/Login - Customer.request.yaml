@@ -1,0 +1,43 @@
+$kind: http-request
+name: 'Login - Customer'
+description: 'Authenticates a CUSTOMER user (credentials from environment variables `customer_email` / `customer_password`). On success the JWT in `data.access_token` is stored in `customer_token`. Creating a new session replaces the user''s previous one. Public endpoint.'
+method: POST
+url: '{{base_url}}/auth/login'
+order: 2000
+headers:
+  - key: 'Content-Type'
+    value: 'application/json'
+body:
+  type: json
+  content: |-
+    {
+      "email": "{{customer_email}}",
+      "password": "{{customer_password}}"
+    }
+auth:
+  type: noauth
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Status code is 200", () => pm.response.to.have.status(200));
+      pm.test("Response is JSON with success envelope", () => {
+      const json = pm.response.json();
+      pm.expect(json).to.have.property("status", "success");
+      pm.expect(json).to.have.property("data");
+      });
+
+      pm.test("Login returns access token and CUSTOMER user", () => {
+      const data = pm.response.json().data;
+      pm.expect(data).to.have.property("access_token").that.is.a("string").and.not.empty;
+      pm.expect(data).to.have.property("token_type", "Bearer");
+      pm.expect(data).to.have.property("expires_in");
+      pm.expect(data.user).to.have.property("role", "CUSTOMER");
+      });
+      if (pm.response.code === 200) {
+      const data = pm.response.json().data;
+      if (data && data.user && data.user.role === "CUSTOMER") {
+      pm.environment.set("customer_token", data.access_token);
+      }
+      }
+      pm.test("JWT saved to customer_token", () => pm.expect(pm.environment.get("customer_token")).to.be.a("string").and.not.empty);

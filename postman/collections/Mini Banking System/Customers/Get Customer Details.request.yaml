@@ -1,0 +1,21 @@
+$kind: http-request
+name: 'Get Customer Details'
+description: 'Roles: EMPLOYEE, ADMIN. Requires `customer_id` (set by Customer Registration, or set manually).'
+method: GET
+url: '{{base_url}}/customers/{{customer_id}}'
+order: 2000
+auth:
+  type: bearer
+  credentials:
+    - key: token
+      value: '{{employee_token}}'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Status code is 200", () => pm.response.to.have.status(200));
+      pm.test("Response is JSON with success envelope", () => {
+      const json = pm.response.json();
+      pm.expect(json).to.have.property("status", "success");
+      pm.expect(json).to.have.property("data");
+      });

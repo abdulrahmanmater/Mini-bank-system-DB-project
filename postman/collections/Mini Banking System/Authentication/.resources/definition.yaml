@@ -1,0 +1,4 @@
+$kind: collection
+name: 'Authentication'
+description: 'Registration, role-specific login, current user and logout. JWTs are stored automatically in environment variables.'
+order: 2000

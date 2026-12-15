@@ -1,0 +1,14 @@
+$kind: http-request
+name: 'Health Check'
+description: 'Public. Returns `{ success: true, message: "OK" }` (health shape, not the standard envelope).'
+method: GET
+url: '{{base_url}}/health'
+order: 1000
+auth:
+  type: noauth
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Status code is 200", () => pm.response.to.have.status(200));
+      pm.test("Health is OK", () => pm.expect(pm.response.json()).to.have.property("success", true));

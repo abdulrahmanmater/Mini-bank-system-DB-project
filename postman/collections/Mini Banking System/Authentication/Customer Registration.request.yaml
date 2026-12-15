@@ -1,0 +1,43 @@
+$kind: http-request
+name: 'Customer Registration'
+description: 'Public. Creates a user and customer atomically (approval_status starts as PENDING; an employee must approve before the customer can be used). No session/JWT is returned. Password: 8+ characters, max 72 bytes. date_of_birth: YYYY-MM-DD. Saves `data.user.id` to `customer_id`. Email, phone and national_id must be unique - edit them before re-running.'
+method: POST
+url: '{{base_url}}/auth/register/customer'
+order: 1000
+headers:
+  - key: 'Content-Type'
+    value: 'application/json'
+body:
+  type: json
+  content: |-
+    {
+      "full_name": "Sara Ahmed",
+      "email": "sara.ahmed@example.com",
+      "password": "ChangeMe123!",
+      "phone": "0500000001",
+      "national_id": "1000000001",
+      "date_of_birth": "1995-04-20",
+      "address": "12 Main Street, Cairo"
+    }
+auth:
+  type: noauth
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Status code is 201", () => pm.response.to.have.status(201));
+      pm.test("Response is JSON with success envelope", () => {
+      const json = pm.response.json();
+      pm.expect(json).to.have.property("status", "success");
+      pm.expect(json).to.have.property("data");
+      });
+
+      pm.test("Registered customer is PENDING", () => {
+      const user = pm.response.json().data.user;
+      pm.expect(user).to.have.property("id");
+      pm.expect(user).to.have.property("role", "CUSTOMER");
+      pm.expect(user.customer).to.have.property("approval_status", "PENDING");
+      });
+      if (pm.response.code === 201) {
+      pm.environment.set("customer_id", pm.response.json().data.user.id);
+      }

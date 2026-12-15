@@ -1,0 +1,36 @@
+$kind: http-request
+name: 'Open Account'
+description: 'Role: EMPLOYEE only. Body: customer_id and account_type_id (positive integer strings, no extra fields). The customer should be APPROVED. Set `account_type_id` in the environment to an existing account type from your database. Saves `data.account.account_id` to `account_id`.'
+method: POST
+url: '{{base_url}}/accounts'
+order: 1000
+headers:
+  - key: 'Content-Type'
+    value: 'application/json'
+body:
+  type: json
+  content: |-
+    {
+      "customer_id": "{{customer_id}}",
+      "account_type_id": "{{account_type_id}}"
+    }
+auth:
+  type: bearer
+  credentials:
+    - key: token
+      value: '{{employee_token}}'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Status code is 201", () => pm.response.to.have.status(201));
+      pm.test("Response is JSON with success envelope", () => {
+      const json = pm.response.json();
+      pm.expect(json).to.have.property("status", "success");
+      pm.expect(json).to.have.property("data");
+      });
+
+      pm.test("Account returned with account_id", () => pm.expect(pm.response.json().data.account).to.have.property("account_id"));
+      if (pm.response.code === 201) {
+      pm.environment.set("account_id", pm.response.json().data.account.account_id);
+      }

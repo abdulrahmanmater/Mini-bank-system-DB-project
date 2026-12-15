@@ -1,0 +1,30 @@
+$kind: http-request
+name: 'Update Customer Approval'
+description: 'Role: EMPLOYEE only. Body `approval_status` must be APPROVED or REJECTED (no other fields allowed). Audited.'
+method: PATCH
+url: '{{base_url}}/customers/{{customer_id}}/approval'
+order: 3000
+headers:
+  - key: 'Content-Type'
+    value: 'application/json'
+body:
+  type: json
+  content: |-
+    {
+      "approval_status": "APPROVED"
+    }
+auth:
+  type: bearer
+  credentials:
+    - key: token
+      value: '{{employee_token}}'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Status code is 200", () => pm.response.to.have.status(200));
+      pm.test("Response is JSON with success envelope", () => {
+      const json = pm.response.json();
+      pm.expect(json).to.have.property("status", "success");
+      pm.expect(json).to.have.property("data");
+      });
