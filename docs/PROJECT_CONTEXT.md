@@ -17,22 +17,22 @@ A mini banking backend for internal banking operations, designed around PostgreS
 
 ## Main Features (documented/intended)
 
-| Area | Documented behavior | Current API status |
-| --- | --- | --- |
-| Customer registration | Customer signs up, then waits for approval (`PENDING`/`APPROVED`/`REJECTED`) | Registration implemented in code (`POST /api/auth/register/customer`; creates user+customer atomically, no auto-login); customer approval/rejection implemented in code (`PATCH /api/customers/:customer_id/approval`), not runtime-verified against live PostgreSQL |
-| Employee approval | Employee reviews a customer application | Implemented in code: `EMPLOYEE` only (`ADMIN`/`CUSTOMER` forbidden); only `PENDING` customers can be reviewed; reviewer resolved from authenticated user via `employees.user_id`; approval/rejection writes an `audit_logs` row in the same DB transaction (`CUSTOMER_APPROVED`/`CUSTOMER_REJECTED`); already-reviewed customer returns `409`; not runtime-verified against live PostgreSQL |
-| Customer management reads | Staff list/view customers | Implemented in code: `GET /api/customers` (pagination/filter/sort, `EMPLOYEE`/`ADMIN` only) and `GET /api/customers/:customer_id` (`EMPLOYEE`/`ADMIN` only); not runtime-verified against live PostgreSQL |
-| Authentication | User login and protected access (short-lived access token only; no refresh token) | Implemented in code: login, `GET /api/auth/me`, `POST /api/auth/logout`, and JWT + DB-session validation middleware. JWT claims: `id` (BIGINT string), `role`, `sid`; complete JWT SHA-256 hashed into `sessions.session_token_hash`; login atomically creates/replaces the single session; logout independently verifies JWT and is idempotent when the session is absent (not runtime-verified against live PostgreSQL) |
-| Account management | One non-closed bank account per customer; account types SAVINGS/CURRENT | Implemented in code (`POST /api/accounts`, `GET /api/accounts`, `GET /api/accounts/:account_id`, `PATCH /api/accounts/:account_id/status`) with `EMPLOYEE`-only opening/status updates, role-scoped reads, `FOR UPDATE` locking, 16-digit `crypto` account numbers, and transactional `audit_logs`; not runtime-verified against live PostgreSQL |
-| Deposits | Employee deposits cash into a customer account; deposit fee is 0 EGP | Not implemented |
-| Withdrawals | Employee withdraws for a customer; withdrawal fee is 10 EGP | Not implemented |
-| Internal transfers | Customer transfers to another internal account; transfer fee is 10 EGP; daily limit 50,000 EGP | Not implemented |
-| Reversals | Authorized employee reverses a completed transaction; reversal fee is 0 EGP | Not implemented |
-| Double-entry ledger | Each completed financial operation should have a balanced journal entry and journal lines | Not implemented |
-| Fees and limits | Fees and daily limits stored in database tables/reference data | Not implemented |
-| Audit and failures | Audit log and failed-attempt log tables exist | Partially implemented: customer approval/rejection (`CUSTOMER_APPROVED`/`CUSTOMER_REJECTED`) and bank account opening/status updates (`ACCOUNT_OPENED`/`ACCOUNT_FROZEN`/`ACCOUNT_ACTIVATED`/`ACCOUNT_CLOSED`) write `audit_logs` atomically; other operations are not audited yet; failed-attempt logging not implemented; no audit-log read endpoint implemented |
-| Sessions | Session table exists; one active session row per user (`sessions.user_id` is unique) | Implemented in code: login creates/replaces the single session row; protected requests validate matching JWT + DB session (session/user/token hash/expiry/user status/role); logout conditionally deletes the matching unexpired session and returns `200` idempotently when absent; `sessions.last_activity_at` updates not implemented |
-| Health check | API liveness endpoint | Implemented (`GET /api/health`) |
+| Area                      | Documented behavior                                                                            | Current API status                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ------------------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Customer registration     | Customer signs up, then waits for approval (`PENDING`/`APPROVED`/`REJECTED`)                   | Registration implemented in code (`POST /api/auth/register/customer`; creates user+customer atomically, no auto-login); customer approval/rejection implemented in code (`PATCH /api/customers/:customer_id/approval`), not runtime-verified against live PostgreSQL                                                                                                                                                      |
+| Employee approval         | Employee reviews a customer application                                                        | Implemented in code: `EMPLOYEE` only (`ADMIN`/`CUSTOMER` forbidden); only `PENDING` customers can be reviewed; reviewer resolved from authenticated user via `employees.user_id`; approval/rejection writes an `audit_logs` row in the same DB transaction (`CUSTOMER_APPROVED`/`CUSTOMER_REJECTED`); already-reviewed customer returns `409`; not runtime-verified against live PostgreSQL                               |
+| Customer management reads | Staff list/view customers                                                                      | Implemented in code: `GET /api/customers` (pagination/filter/sort, `EMPLOYEE`/`ADMIN` only) and `GET /api/customers/:customer_id` (`EMPLOYEE`/`ADMIN` only); not runtime-verified against live PostgreSQL                                                                                                                                                                                                                 |
+| Authentication            | User login and protected access (short-lived access token only; no refresh token)              | Implemented in code: login, `GET /api/auth/me`, `POST /api/auth/logout`, and JWT + DB-session validation middleware. JWT claims: `id` (BIGINT string), `role`, `sid`; complete JWT SHA-256 hashed into `sessions.session_token_hash`; login atomically creates/replaces the single session; logout independently verifies JWT and is idempotent when the session is absent (not runtime-verified against live PostgreSQL) |
+| Account management        | One non-closed bank account per customer; account types SAVINGS/CURRENT                        | Implemented in code (`POST /api/accounts`, `GET /api/accounts`, `GET /api/accounts/:account_id`, `PATCH /api/accounts/:account_id/status`) with `EMPLOYEE`-only opening/status updates, role-scoped reads, `FOR UPDATE` locking, 16-digit `crypto` account numbers, and transactional `audit_logs`; not runtime-verified against live PostgreSQL                                                                          |
+| Deposits                  | Employee deposits cash into a customer account; deposit fee is 0 EGP                           | Not implemented                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Withdrawals               | Employee withdraws for a customer; withdrawal fee is 10 EGP                                    | Not implemented                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Internal transfers        | Customer transfers to another internal account; transfer fee is 10 EGP; daily limit 50,000 EGP | Not implemented                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Reversals                 | Authorized employee reverses a completed transaction; reversal fee is 0 EGP                    | Not implemented                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Double-entry ledger       | Each completed financial operation should have a balanced journal entry and journal lines      | Not implemented                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Fees and limits           | Fees and daily limits stored in database tables/reference data                                 | Not implemented                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Audit and failures        | Audit log and failed-attempt log tables exist                                                  | Partially implemented: customer approval/rejection (`CUSTOMER_APPROVED`/`CUSTOMER_REJECTED`) and bank account opening/status updates (`ACCOUNT_OPENED`/`ACCOUNT_FROZEN`/`ACCOUNT_ACTIVATED`/`ACCOUNT_CLOSED`) write `audit_logs` atomically; other operations are not audited yet; failed-attempt logging not implemented; no audit-log read endpoint implemented                                                         |
+| Sessions                  | Session table exists; one active session row per user (`sessions.user_id` is unique)           | Implemented in code: login creates/replaces the single session row; protected requests validate matching JWT + DB session (session/user/token hash/expiry/user status/role); logout conditionally deletes the matching unexpired session and returns `200` idempotently when absent; `sessions.last_activity_at` updates not implemented                                                                                  |
+| Health check              | API liveness endpoint                                                                          | Implemented (`GET /api/health`)                                                                                                                                                                                                                                                                                                                                                                                           |
 
 ## Actors
 
@@ -96,6 +96,7 @@ docs/
 ```
 
 Notes:
+
 - `src/dtos/` and `src/interfaces/` currently exist alongside the approved layered folders.
 - `src/types/` exists but is currently empty.
 - `src/middlewares/global-error-handler.ts` is the active error handler; `src/middlewares/error.middleware.ts` is an empty placeholder.
@@ -114,17 +115,17 @@ npm run dev
 
 ## Documentation Index
 
-| Document | Content |
-| --- | --- |
-| `AGENTS.md` | Agent guardrails and working rules |
-| `docs/MASTER_CONTEXT.md` | Quick project summary and reading order |
-| `docs/PROJECT_CONTEXT.md` | This file |
-| `docs/DATABASE_SCHEMA.md` | Verified live PostgreSQL schema |
-| `docs/BUSINESS_RULES.md` | Business rules to enforce in backend |
-| `docs/ARCHITECTURE.md` | Approved layered architecture |
-| `docs/CODING_STANDARDS.md` | Coding conventions |
-| `docs/DECISIONS.md` | Approved and pending decisions |
-| `docs/DEVELOPMENT_PLAN.md` | Plan and pending work |
-| `docs/DEVELOPMENT_STATUS.md` | Current implementation status |
-| `docs/CHANGELOG.md` | Recorded changes |
-| `docs/Database Documentation.txt` | Original design-oriented DB document |
+| Document                          | Content                                 |
+| --------------------------------- | --------------------------------------- |
+| `AGENTS.md`                       | Agent guardrails and working rules      |
+| `docs/MASTER_CONTEXT.md`          | Quick project summary and reading order |
+| `docs/PROJECT_CONTEXT.md`         | This file                               |
+| `docs/DATABASE_SCHEMA.md`         | Verified live PostgreSQL schema         |
+| `docs/BUSINESS_RULES.md`          | Business rules to enforce in backend    |
+| `docs/ARCHITECTURE.md`            | Approved layered architecture           |
+| `docs/CODING_STANDARDS.md`        | Coding conventions                      |
+| `docs/DECISIONS.md`               | Approved and pending decisions          |
+| `docs/DEVELOPMENT_PLAN.md`        | Plan and pending work                   |
+| `docs/DEVELOPMENT_STATUS.md`      | Current implementation status           |
+| `docs/CHANGELOG.md`               | Recorded changes                        |
+| `docs/Database Documentation.txt` | Original design-oriented DB document    |

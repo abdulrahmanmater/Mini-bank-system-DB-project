@@ -9,6 +9,7 @@ This file is the main entry point for any developer or AI coding agent working o
 Mini Banking System is a university database-focused project with a demonstration backend and planned frontend.
 
 Primary objectives:
+
 - Relational database design and SQL.
 - Constraints, relationships, and data integrity.
 - Transactions and double-entry bookkeeping.
@@ -21,12 +22,14 @@ The backend and frontend support the database project. Do not add unnecessary co
 
 - Backend stack: Node.js, TypeScript (`strict`), Express 5.3.0, PostgreSQL access via `pg` (raw SQL), Zod, JWT, bcrypt.
 - Architecture: **Layered Architecture** (approved). No Clean Architecture/DDD layering.
-- Implemented endpoints: `GET /api/health`, `POST /api/auth/register/customer`, `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/logout`, `GET /api/customers`, `GET /api/customers/:customer_id`, `PATCH /api/customers/:customer_id/approval`, `POST /api/accounts`, `GET /api/accounts`, `GET /api/accounts/:account_id`, `PATCH /api/accounts/:account_id/status`.
+- Implemented endpoints: `GET /api/health`, `POST /api/auth/register/customer`, `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/logout`, `GET /api/customers`, `GET /api/customers/:customer_id`, `PATCH /api/customers/:customer_id/approval`, `POST /api/accounts`, `GET /api/accounts`, `GET /api/accounts/:account_id`, `PATCH /api/accounts/:account_id/status`, `POST /api/transactions/deposits`, `POST /api/transactions/withdrawals`, `POST /api/transactions/transfers`.
 - Customer management is implemented in code (not runtime-verified against live PostgreSQL): customer listing/details are available to `EMPLOYEE` and `ADMIN`; approval/rejection is `EMPLOYEE` only (`ADMIN`/`CUSTOMER` forbidden), requires `PENDING` status, resolves the reviewer via `employees.user_id`, and updates the customer + audit log together.
 - Bank accounts are implemented in code (not runtime-verified against live PostgreSQL): opening (`POST /api/accounts`) and status updates (`PATCH /api/accounts/:account_id/status` for `ACTIVE`↔`FROZEN`, `ACTIVE`/`FROZEN`→`CLOSED`) are `EMPLOYEE` only (`ADMIN`/`CUSTOMER` forbidden) using `FOR UPDATE` row locks, 16-digit `crypto` account numbers, and atomic `audit_logs` insertion; listing/details (`GET /api/accounts`, `GET /api/accounts/:account_id`) allow `CUSTOMER` (own accounts only, including `CLOSED`) and `EMPLOYEE`/`ADMIN` (all accounts).
-- Audit logging is implemented for successful customer approval/rejection (`CUSTOMER_APPROVED`/`CUSTOMER_REJECTED`, `entity_type = CUSTOMERS`) and bank account opening/status updates (`ACCOUNT_OPENED`/`ACCOUNT_FROZEN`/`ACCOUNT_ACTIVATED`/`ACCOUNT_CLOSED`, `entity_type = BANK_ACCOUNTS`), inserted in the same DB transaction as their primary writes. Failed `404`/`409` paths write no audit row. No other operations write audit logs, and no audit-log read endpoint exists.
+- Deposits/withdrawals are implemented in code (not runtime-verified against live PostgreSQL): `POST /api/transactions/deposits` and `/withdrawals` are `EMPLOYEE` only, require a UUID `Idempotency-Key` header (same normalized request replays the original transaction with `200`; different request with same key returns `409`), use BigInt minor units for money, and write the transaction, balance update, balanced journal entry/lines, and audit log in one DB transaction. Deposits lock only the bank account (`FOR UPDATE`); withdrawals lock the owner in `users` (`FOR SHARE`) before the bank account (`FOR UPDATE`).
+- Transfers are implemented in code (not runtime-verified against live PostgreSQL): `POST /api/transactions/transfers` is `CUSTOMER` only (own source account), supports `RECIPIENT_AMOUNT`/`TOTAL_DEBIT` modes with the configured fee, enforces the configured `transaction_limits` daily limit on total debit (Africa/Cairo day, checked after the source account lock), locks both accounts in ascending `account_id` order (`FOR UPDATE`), and persists the normalized original request in the `TRANSFER_COMPLETED` audit `details` as the idempotency fingerprint (the `transactions` table stores only calculated `amount`/`fee_amount`).
+- Audit logging is implemented for successful customer approval/rejection (`CUSTOMER_APPROVED`/`CUSTOMER_REJECTED`, `entity_type = CUSTOMERS`), bank account opening/status updates (`ACCOUNT_OPENED`/`ACCOUNT_FROZEN`/`ACCOUNT_ACTIVATED`/`ACCOUNT_CLOSED`, `entity_type = BANK_ACCOUNTS`), and completed deposits/withdrawals/transfers (`DEPOSIT_COMPLETED`/`WITHDRAWAL_COMPLETED`/`TRANSFER_COMPLETED`, `entity_type = TRANSACTIONS`), inserted in the same DB transaction as their primary writes. Failed `404`/`409` paths write no audit row. No other operations write audit logs, and no audit-log read endpoint exists.
 - API foundation present: app middleware stack, `/api` router mount, not-found middleware, global error handler, Zod validation middleware, JWT + DB-session validation middleware (`src/middlewares/auth.middleware.ts`), authorize middleware, JWT/password/SHA-256 token-hash utilities, env config, DB pool bootstrap.
-- Authentication, customer management, and bank account modules are implemented in code; other feature modules (users/transactions/etc.) remain placeholders.
+- Authentication, customer management, bank account, deposit/withdrawal, and transfer modules are implemented in code; other feature modules (users/reversals/etc.) remain placeholders.
 - `npm test` is a stub (`echo "No tests configured" && exit 1`); no automated test suite exists.
 - PostgreSQL schema is live and treated as source of truth; no schema/migration files in repo.
 
@@ -68,7 +71,7 @@ The backend and frontend support the database project. Do not add unnecessary co
 
 ## Current Known Gaps / Risks
 
-- Authentication, customer management, and bank account endpoints are implemented in code but not runtime-verified against live PostgreSQL in repository checks; transactions/beneficiaries/fees/limits/reports/audit-read APIs remain unimplemented. Future financial operations must lock affected `bank_accounts` rows (`SELECT ... FOR UPDATE`) and verify `status = 'ACTIVE'` inside the transaction.
+- Authentication, customer management, bank account, deposit/withdrawal, and transfer endpoints are implemented in code but not runtime-verified against live PostgreSQL in repository checks; reversals/beneficiaries/fees/limits/reports/audit-read APIs remain unimplemented. Future financial operations must lock affected `bank_accounts` rows (`SELECT ... FOR UPDATE`) and verify `status = 'ACTIVE'` inside the transaction.
 - API response/error contract is not fully finalized (health uses `{success,message}`; errors use `{status,message,...}`; auth feature successes use `{status:"success",data}`).
 - `validate_transaction_consistency()` exists in DB but is not trigger-attached.
 - `.env.example` DB name (`mini_bank`) differs from verified DB name (`mini_bank_system`).

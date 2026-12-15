@@ -870,23 +870,23 @@ Same account object shape as C-10 item (`{ "status": "success", "data": { "accou
 - **Method/URL:** `POST /api/transactions/deposits`
 - **Description:** Employee deposit into a customer account.
 - **Auth:** Yes.
-- **Authorization:** EMPLOYEE or ADMIN (TBD).
-- **Status:** Planned.
-- **Status codes:** 201, 400, 401, 403, 404, 409, 500.
+- **Authorization:** EMPLOYEE only (ADMIN/CUSTOMER forbidden).
+- **Status:** Implemented in code (not runtime-verified against live PostgreSQL).
+- **Status codes:** 201 (new), 200 (idempotent replay), 400, 401, 403, 404, 409, 500.
 
 ### B. Request
 
 Headers:
 
 - `Authorization: Bearer <token>`
-- `Idempotency-Key: <uuid>` (**PROPOSED required**)
+- `Idempotency-Key: <uuid>` (**required**)
 
 Body:
 | Field | Type | Required | Validation / Notes |
 |---|---|---:|---|
 | `destination_account_id` | string BIGINT | yes | target account |
 | `amount` | string decimal | yes | > 0.00, max 2 decimals, <= `numeric(15,2)` range |
-| `description` | string | no | max length TBD (DB text) |
+| `description` | string | no | trimmed; missing/null/empty/whitespace-only stored as `NULL`; max 255 chars after trim |
 
 Example:
 
@@ -925,7 +925,7 @@ Example:
 }
 ```
 
-Notes: `total_amount` is a **calculated API response field** (not a DB column). For deposit, `total_amount = amount + fee_amount`. `processed_by_employee_id` is the employee's `employees.user_id` resolved from the authenticated user.
+Notes: `total_amount` is a **calculated API response field** (not a DB column). For deposit, `total_amount = amount + fee_amount`. `processed_by_employee_id` is the employee's `employees.user_id` resolved from the authenticated user. Replaying the same `Idempotency-Key` with the same normalized request returns the original transaction with `200` without repeating the operation; the same key with a different normalized request returns `409`.
 
 ### D. Errors
 
@@ -939,9 +939,9 @@ Notes: `total_amount` is a **calculated API response field** (not a DB column). 
 
 - Employee-processed deposit.
 - Destination account must be ACTIVE.
-- Customer must be APPROVED.
-- Amount positive.
-- Fee is 0.00 EGP (reference data).
+- Customer must be APPROVED. Account owner may be ACTIVE or SUSPENDED.
+- Amount positive. Resulting balance must not exceed `numeric(15,2)` maximum (`409` if exceeded).
+- Fee is 0.00 EGP (reference data); a non-zero configured deposit fee fails the operation without partial writes.
 - Completed financial operation must be atomic and produce balanced journal entry.
 - No negative balance impact (deposit increases balance).
 
@@ -962,13 +962,13 @@ Notes: `total_amount` is a **calculated API response field** (not a DB column). 
 - **Method/URL:** `POST /api/transactions/withdrawals`
 - **Description:** Employee withdrawal from a customer account.
 - **Auth:** Yes.
-- **Authorization:** EMPLOYEE or ADMIN (TBD).
-- **Status:** Planned.
-- **Status codes:** 201, 400, 401, 403, 404, 409, 500.
+- **Authorization:** EMPLOYEE only (ADMIN/CUSTOMER forbidden).
+- **Status:** Implemented in code (not runtime-verified against live PostgreSQL).
+- **Status codes:** 201 (new), 200 (idempotent replay), 400, 401, 403, 404, 409, 500.
 
 ### B. Request
 
-Headers: `Authorization`, `Idempotency-Key` (PROPOSED).
+Headers: `Authorization`, `Idempotency-Key: <uuid>` (**required**).
 
 Body:
 | Field | Type | Required | Validation / Notes |
@@ -1014,7 +1014,7 @@ Example:
 }
 ```
 
-Note: `total_amount` is a **calculated API response field** (not a DB column). For withdrawal, `total_amount = amount + fee_amount` (total debited from source).
+Note: `total_amount` is a **calculated API response field** (not a DB column). For withdrawal, `total_amount = amount + fee_amount` (total debited from source). Replaying the same `Idempotency-Key` with the same normalized request returns the original transaction with `200` without repeating the operation; the same key with a different normalized request returns `409`.
 
 ### D. Errors
 
@@ -1026,11 +1026,11 @@ Note: `total_amount` is a **calculated API response field** (not a DB column). F
 ### E. Business Rules
 
 - Employee-processed withdrawal.
-- Source account ACTIVE and customer APPROVED.
-- Fee 10.00 EGP (reference data).
+- Source account ACTIVE and customer APPROVED. Account owner must be ACTIVE.
+- Fee 10.00 EGP (reference data). `amount + fee` exceeding the `numeric(15,2)` maximum returns `400`.
 - Sufficient balance for `amount + fee`.
 - Balance cannot go negative.
-- Atomic DB transaction + balanced journal entries.
+- Atomic DB transaction + balanced journal entries. Lock order inside the transaction: owner row in `users` (`FOR SHARE`) before `bank_accounts` (`FOR UPDATE`).
 
 ### F. Database Impact
 
@@ -1048,13 +1048,13 @@ Note: `total_amount` is a **calculated API response field** (not a DB column). F
 - **Method/URL:** `POST /api/transactions/transfers`
 - **Description:** Internal transfer from customer's own account to another internal account. Supports two amount modes.
 - **Auth:** Yes.
-- **Authorization:** CUSTOMER (owner of source account; approved customer + active account rules). Employee/admin initiation TBD.
-- **Status:** Planned.
-- **Status codes:** 201, 400, 401, 403, 404, 409, 500.
+- **Authorization:** CUSTOMER only (EMPLOYEE/ADMIN forbidden; owner of source account, approved customer + active account rules).
+- **Status:** Implemented in code (not runtime-verified against live PostgreSQL).
+- **Status codes:** 201 (new), 200 (idempotent replay), 400, 401, 403, 404, 409, 500.
 
 ### B. Request
 
-Headers: `Authorization`, `Idempotency-Key` (PROPOSED).
+Headers: `Authorization`, `Idempotency-Key: <uuid>` (**required**).
 
 Body:
 | Field | Type | Required | Validation / Notes |
@@ -1063,8 +1063,8 @@ Body:
 | `destination_account_id` | string BIGINT | yes | Internal target account; must differ from source |
 | `amount` | string decimal | yes | > 0.00, decimal string, max 2 decimals |
 | `amount_mode` | string enum | yes | `RECIPIENT_AMOUNT` or `TOTAL_DEBIT` |
-| `description` | string | no | optional |
-| `beneficiary_id` | string BIGINT | no | **TBD/PROPOSED**; only if business decides beneficiaries are mandatory |
+| `description` | string | no | trimmed; missing/null/empty/whitespace-only stored as `NULL`; max 255 chars after trim |
+| `beneficiary_id` | — | no | **Not supported** in this implementation; unknown body fields are rejected |
 
 **Amount mode semantics (approved):**
 
@@ -1089,7 +1089,7 @@ Body:
 - Source and destination must be different, ACTIVE, and eligible.
 - Source must belong to authenticated APPROVED customer.
 - Sufficient available balance for computed sender total debit.
-- Daily transfer limit 50,000.00 EGP applies to transfers (**UNDECIDED** whether the limit is based on recipient amount or sender total debit).
+- Daily transfer limit applies to **total debit (`amount + fee_amount`)** of successful transfers by the initiating customer, read from `transaction_limits` (currently 50,000.00 EGP) for the Africa/Cairo local calendar day; exceeding it returns `409`. Missing/invalid limit or fee configuration fails with `500`.
 
 Example (`TOTAL_DEBIT`):
 
@@ -1137,9 +1137,9 @@ Example (`TOTAL_DEBIT`):
 - `amount`: recipient-received transfer amount (stored in `transactions.amount`).
 - `fee_amount`: transfer fee (`transactions.fee_amount`).
 - `total_amount`: **calculated API response field** (not a DB column) = sender total debit = `amount + fee_amount`.
-- `amount_mode`: echoed request mode (not a DB column). It may be returned in the POST transfer response because it is available from the request.
-- `requested_amount`: echoed original requested amount from input (not a DB column). It may be returned in the POST transfer response because it is available from the request.
-- `amount_mode` and `requested_amount` are **not persisted transaction columns**; do not promise them in GET transaction endpoints unless a persistence mechanism is separately approved and implemented.
+- `amount_mode`: echoed request mode (not a DB column). Returned in the POST transfer response from the request (new transfer) or from the audit-log idempotency fingerprint (replay).
+- `requested_amount`: echoed original requested amount from input (not a DB column). Returned in the POST transfer response from the request (new transfer) or from the audit-log idempotency fingerprint (replay).
+- `amount_mode` and `requested_amount` are **not persisted transaction columns**; the normalized original request is persisted in the successful transfer's `audit_logs.details` fingerprint and used for idempotency comparison (same key + different fingerprint → `409`; missing/malformed fingerprint on replay → `500`). Do not promise them in GET transaction endpoints unless a persistence mechanism is separately approved and implemented.
 - `processed_by_employee_id`: `null` for customer-initiated transfer (matches schema rule for TRANSFER).
 
 ### D. Errors
@@ -1157,15 +1157,15 @@ Example (`TOTAL_DEBIT`):
 - Sender pays the fee in both modes.
 - Use configured transfer fee from `fees` table (not hardcoded).
 - Sufficient balance for computed sender total debit (mode-dependent calculation).
-- Daily transfer limit 50,000.00 EGP (reference data); **UNDECIDED** whether the limit is based on recipient amount or sender total debit.
+- Daily transfer limit (configured in `transaction_limits`, currently 50,000.00 EGP) applies to total debit (`amount + fee_amount`) of successful transfers for the Africa/Cairo local calendar day.
 - Atomic operation; no partial debit/credit.
 - Balanced journal entries required.
-- Idempotency required/recommended (PROPOSED mechanism).
+- Idempotency required: replaying the same `Idempotency-Key` with the identical normalized request (`amount_mode`, canonical `requested_amount`, source/destination, description — persisted as the audit-log fingerprint) returns the original transaction with `200`, checked before current fee/limit configuration is resolved; a different fingerprint returns `409`.
 
 ### F. Database Impact
 
 - Reads: `users`, `customers`, `bank_accounts` (source+destination, locked), `transaction_types`, `fees`, `transaction_limits`, `transactions` (daily total), `beneficiaries` (if used), `ledger_accounts`.
-- Inserts: `transactions`, `journal_entries`, `journal_entry_lines`, `failed_attempts` (PROPOSED on rejected business attempt; deferred/not initial implementation), `audit_logs` (PROPOSED).
+- Inserts: `transactions`, `journal_entries`, `journal_entry_lines`, `audit_logs` (`TRANSFER_COMPLETED`, including the normalized-request idempotency fingerprint in `details`), `failed_attempts` (PROPOSED on rejected business attempt; deferred/not initial implementation).
 - Updates: `bank_accounts.balance` for source and destination.
 - Transaction: **required** with row locking.
 
@@ -1391,15 +1391,15 @@ Note: `total_amount` is calculated (`amount + fee_amount`), not a DB column.
 
 ## 5. Error Catalog (reference; messages mostly PROPOSED except implemented cases)
 
-| HTTP | When                                                                                                                                                           | Message example                                                                     |
-| ---: | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-|  400 | Validation/invalid JSON/invalid id                                                                                                                             | `Validation failed`, `Invalid JSON body`                                            |
+| HTTP | When                                                                                                                                                           | Message example                                                                                                                    |
+| ---: | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+|  400 | Validation/invalid JSON/invalid id                                                                                                                             | `Validation failed`, `Invalid JSON body`                                                                                           |
 |  401 | Missing/invalid/expired JWT, bad credentials, or protected-request auth failure (e.g., DB session missing/expired/mismatch for non-logout protected endpoints) | `Missing or malformed authorization header`, `Invalid email or password`, `Invalid or expired token`, `Invalid or expired session` |
-|  403 | Role/ownership/suspended/not approved for action                                                                                                               | `Forbidden`, `Account is suspended`                                                 |
-|  404 | Resource not found                                                                                                                                             | `Customer not found`                                                                |
-|  409 | Unique conflict/state conflict/insufficient funds/limit/idempotency                                                                                            | `Email already exists`, `Insufficient funds` (PROPOSED)                             |
-|  413 | Payload too large                                                                                                                                              | `Request body too large`                                                            |
-|  500 | Unexpected/internal                                                                                                                                            | `Internal Server Error`                                                             |
+|  403 | Role/ownership/suspended/not approved for action                                                                                                               | `Forbidden`, `Account is suspended`                                                                                                |
+|  404 | Resource not found                                                                                                                                             | `Customer not found`                                                                                                               |
+|  409 | Unique conflict/state conflict/insufficient funds/limit/idempotency                                                                                            | `Email already exists`, `Insufficient funds` (PROPOSED)                                                                            |
+|  413 | Payload too large                                                                                                                                              | `Request body too large`                                                                                                           |
+|  500 | Unexpected/internal                                                                                                                                            | `Internal Server Error`                                                                                                            |
 
 **Logout idempotency exception (approved):**
 
