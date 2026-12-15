@@ -1,0 +1,1423 @@
+# API Contract — Mini Banking System
+
+## 1. Purpose
+
+This document defines the REST API contract for the Mini Banking System. It is **documentation only**.
+
+- **Implemented** means current source code proves it.
+- **Planned/PROPOSED** means design proposal consistent with schema/rules/decisions, but not implemented/approved unless stated.
+- **TBD/UNDECIDED** means a business/technical decision is required.
+
+Sources of truth: `docs/DATABASE_SCHEMA.md` (live schema), `docs/BUSINESS_RULES.md`, `docs/DECISIONS.md`, `docs/PROJECT_CONTEXT.md`, and current source code.
+
+## 2. General Conventions
+
+### 2.1 Base URL / Transport
+
+- Base path: `/api`
+- Protocol: HTTP(S) per deployment (no production deployment contract defined).
+- JSON requests/responses use `Content-Type: application/json; charset=utf-8`.
+
+### 2.2 Naming / Types
+
+- JSON fields: `snake_case`.
+- BIGINT IDs (`users.user_id`, `customers.user_id`, `employees.user_id`, `bank_accounts.account_id`, `transactions.transaction_id`, etc.): JSON strings (approved).
+- UUIDs (`sessions.session_id`, `transactions.idempotency_key`): JSON strings.
+- Money (`numeric(15,2)` in DB): JSON decimal strings, e.g. `"10.00"` (**PROPOSED API convention**; not a verified implemented serialization rule). API must not accept/emit binary floats for money.
+- Date-only fields: `"YYYY-MM-DD"`.
+- Timestamps: ISO 8601 UTC, e.g. `"2026-12-15T10:30:00.000Z"` (**PROPOSED** where not implemented). Date-only and timestamp fields must not be mixed.
+- Enums: uppercase DB enum values (e.g. `CUSTOMER`, `PENDING`, `ACTIVE`).
+
+### 2.3 Success Responses
+
+- Feature endpoint success envelope (approved target):
+  ```json
+  { "status": "success", "data": {} }
+  ```
+- Existing implemented exception: `GET /api/health` returns `{ "success": true, "message": "OK" }` (current code). Normalizing it is **TBD**.
+
+### 2.4 Error Responses (current convention)
+
+Current global error handler returns:
+
+```json
+{
+  "status": "fail",
+  "message": "Validation failed",
+  "errors": [{ "field": "body.email", "message": "Invalid email" }]
+}
+```
+
+- `status`: `"fail"` for 4xx, `"error"` for 5xx (current code).
+- `errors` is present for validation errors (`BadRequestError`) with shape `{ "field": string, "message": string }`.
+- Unexpected/unknown DB/internal errors return safe generic message (`"Internal Server Error"`), no SQL/stack details.
+- A machine-readable error `code` field is not established in current source (placeholder exists); adding it is **PROPOSED/TBD**.
+
+### 2.5 Authentication / Authorization (approved decisions)
+
+- Auth scheme: `Authorization: Bearer <access_token>`.
+- Access token: short-lived JWT, no refresh token.
+- JWT claims: `id`, `role`, `sid` (approved).
+  - `id`: authenticated user ID (`users.user_id`) as a BIGINT string.
+  - `role`: `CUSTOMER` | `EMPLOYEE` | `ADMIN`.
+  - `sid`: session identifier linked to the DB session for that token.
+- The complete JWT is hashed using SHA-256. The hash is stored in `sessions.session_token_hash`.
+- Protected requests must validate the JWT and verify the corresponding DB session, token hash, expiration, and user status (see C-05 for the logout idempotency exception when a valid, unexpired JWT has no corresponding DB session).
+- Logout deletes the DB session, invalidating the token immediately.
+- One active session per user; a new login replaces the previous session.
+- Suspended users (`users.status = SUSPENDED`) cannot log in or use the API.
+- PENDING and REJECTED customers may log in to view their registration status, but cannot perform financial operations.
+- Registration does not auto-login.
+
+**Implementation note (current source):** existing `auth` middleware verifies JWT signature/payload only; it does not yet verify DB session/hash/expiry/user status. This is a known gap; contracts below describe the approved target behavior.
+
+### 2.6 Employee Identity Rule (approved)
+
+- The authenticated JWT identifies a **user**.
+- Employee-referenced DB columns (`bank_accounts.opened_by_employee_id`, `customers.reviewed_by`, `transactions.processed_by_employee_id`, `fees.updated_by_employee_id`, `transaction_limits.updated_by_employee_id`) are FKs to `employees.user_id` (and `employees.user_id` is the same value as `users.user_id` for that employee).
+- When an operation requires an employee reference, the backend must resolve/confirm the corresponding employee record through `employees.user_id = authenticated users.user_id`. Do not accept client-supplied employee IDs for authenticated actions.
+
+### 2.7 Validation
+
+- Validation via Zod at route boundary (`validate` middleware). Current middleware validates `{ body, params, query }`.
+- Invalid JSON body: `400` ` "Invalid JSON body"`.
+- Oversized body: `413` `"Request body too large"`.
+- Unknown/extra fields: handled by schema behavior (PROPOSED to be explicit per endpoint).
+
+### 2.8 Pagination / Filtering / Sorting (PROPOSED, not implemented)
+
+For list endpoints:
+
+- Query: `page` (int >=1, default 1), `page_size` (int 1-100, default 20), `sort` (endpoint-specific), `order` (`asc|desc`).
+- Response:
+
+```json
+{
+  "status": "success",
+  "data": {
+    "items": [],
+    "pagination": {
+      "page": 1,
+      "page_size": 20,
+      "total_items": 0,
+      "total_pages": 0
+    }
+  }
+}
+```
+
+### 2.9 Idempotency (PROPOSED for financial POSTs)
+
+- Header: `Idempotency-Key: <UUID>` (PROPOSED).
+- DB support exists: `transactions` has partial unique index `uq_transactions_idempotency` on `(initiated_by_user_id, idempotency_key)` where `idempotency_key IS NOT NULL`.
+- Same key + same authenticated user + same request payload: return original result (exact replay response code/body TBD/PROPOSED).
+- Same key + different payload: `409 Conflict` (PROPOSED).
+- Missing key: TBD (requiring it for financial operations is recommended).
+
+### 2.10 Concurrency / Atomicity (PROPOSED implementation rule)
+
+- All balance-affecting operations use a DB transaction.
+- Lock affected `bank_accounts` rows with `SELECT ... FOR UPDATE` in deterministic order.
+- Recalculate/validate available balance after lock.
+- Insert transaction + journal entry + journal lines + balance updates atomically.
+
+---
+
+## 3. Core Endpoint Contracts
+
+## C-01 GET /api/health
+
+### A. Endpoint Information
+
+- **Method/URL:** `GET /api/health`
+- **Description:** Liveness check.
+- **Auth:** None.
+- **Authorization:** Public.
+- **Status:** Implemented.
+- **Status codes:** 200, 500.
+
+### B. Request
+
+- Headers: none required.
+- Path/query/body: none.
+
+### C. Successful Response (200)
+
+```json
+{
+  "success": true,
+  "message": "OK"
+}
+```
+
+Note: existing implemented shape differs from feature success envelope.
+
+### D. Errors
+
+- 500 Internal Server Error (generic error handler).
+
+### E. Business Rules
+
+- No business rules; no DB access.
+
+### F. Database Impact
+
+- Reads: none. Writes: none. Transaction: no.
+
+---
+
+## C-02 POST /api/auth/register/customer
+
+### A. Endpoint Information
+
+- **Method/URL:** `POST /api/auth/register/customer`
+- **Description:** Register a new CUSTOMER user and customer profile.
+- **Auth:** None.
+- **Authorization:** Public. Customer self-registration only.
+- **Status:** Implemented.
+- **Status codes:** 201, 400, 409, 500.
+
+### B. Request
+
+Headers:
+
+- `Content-Type: application/json` (required)
+
+Body fields:
+| Field | Type | Required | Validation / Notes |
+|---|---|---:|---|
+| `full_name` | string | yes | trimmed, min 1, max 100 |
+| `email` | string | yes | trimmed, lowercased, valid email, max 255 |
+| `password` | string | yes | min 8 chars (no trim) |
+| `phone` | string | yes | trimmed, min 1, max 20 |
+| `national_id` | string | yes | trimmed, min 1, max 20 |
+| `date_of_birth` | string | yes | valid calendar date `YYYY-MM-DD` |
+| `address` | string | yes | trimmed, min 1 |
+
+Example:
+
+```json
+{
+  "full_name": "Ali Ahmad",
+  "email": "ali@example.com",
+  "password": "StrongPass123",
+  "phone": "0790000000",
+  "national_id": "NID123456",
+  "date_of_birth": "2000-05-10",
+  "address": "Amman, Jordan"
+}
+```
+
+### C. Successful Response (201)
+
+```json
+{
+  "status": "success",
+  "data": {
+    "user": {
+      "id": "123",
+      "full_name": "Ali Ahmad",
+      "email": "ali@example.com",
+      "phone": "0790000000",
+      "role": "CUSTOMER",
+      "status": "ACTIVE",
+      "customer": {
+        "national_id": "NID123456",
+        "date_of_birth": "2000-05-10",
+        "address": "Amman, Jordan",
+        "approval_status": "PENDING",
+        "reviewed_by": null,
+        "reviewed_at": null
+      }
+    }
+  }
+}
+```
+
+### D. Error Responses
+
+- 400 Bad Request (validation / invalid JSON)
+  ```json
+  {
+    "status": "fail",
+    "message": "Validation failed",
+    "errors": [{ "field": "body.email", "message": "Invalid email" }]
+  }
+  ```
+- 409 Conflict (unique constraints; implemented mappings)
+  - `users_email_key`: `"Email already exists"`
+  - `users_phone_key`: `"Phone number already exists"`
+  - `customers_national_id_key`: `"National ID already exists"`
+- 500 Internal Server Error
+
+### E. Business Rules
+
+- Public customer registration only.
+- Creates CUSTOMER role with `ACTIVE` user status and `PENDING` customer approval status.
+- No auto-login; no session/JWT created.
+- Never return `password_hash`.
+- Subtype consistency trigger requires user+customer in same DB transaction.
+
+### F. Database Impact
+
+- Reads: none required.
+- Inserts: `users`, `customers`.
+- Updates/deletes: none.
+- Transaction: **required** (atomic; rollback on failure).
+- Integrity/concurrency: DB unique constraints enforce email/phone/national_id uniqueness; deferred subtype trigger enforces role/subtype consistency at commit.
+
+---
+
+## C-03 POST /api/auth/login
+
+### A. Endpoint Information
+
+- **Method/URL:** `POST /api/auth/login`
+- **Description:** Verify credentials, create/replace active DB session, issue access JWT.
+- **Auth:** None.
+- **Authorization:** Public endpoint; result subject to approved status rules.
+- **Status:** Planned.
+- **Status codes:** 200, 400, 401, 403, 500.
+
+### B. Request
+
+Body fields:
+| Field | Type | Required | Validation / Notes |
+|---|---|---:|---|
+| `email` | string | yes | trimmed, lowercased, valid email, max 255 |
+| `password` | string | yes | min 1 (credential check handles correctness) |
+
+Example:
+
+```json
+{
+  "email": "ali@example.com",
+  "password": "StrongPass123"
+}
+```
+
+### C. Successful Response (200)
+
+```json
+{
+  "status": "success",
+  "data": {
+    "access_token": "<jwt>",
+    "token_type": "Bearer",
+    "expires_in": 1800,
+    "user": {
+      "id": "123",
+      "full_name": "Ali Ahmad",
+      "email": "ali@example.com",
+      "role": "CUSTOMER",
+      "status": "ACTIVE",
+      "customer": {
+        "approval_status": "PENDING"
+      },
+      "employee": null
+    }
+  }
+}
+```
+
+Notes: `expires_in` unit (seconds) is **PROPOSED**. `customer`/`employee` payload shape is **PROPOSED** (include relevant subtype only). The JWT payload must include `id`, `role`, `sid` (approved); token string is not stored raw, only its SHA-256 hash.
+
+### D. Error Responses
+
+- 400 Bad Request (validation/invalid JSON).
+- 401 Unauthorized: invalid credentials (generic message, PROPOSED: `"Invalid email or password"`).
+- 403 Forbidden: suspended user (`"Account is suspended"`, PROPOSED message; suspension block is approved).
+- 500 Internal Server Error.
+
+### E. Business Rules
+
+- Suspended users cannot log in.
+- PENDING and REJECTED customers may log in to view registration status, but cannot perform financial operations.
+- One active session per user: new login replaces previous session.
+- JWT is linked to DB session (`sid` + SHA-256 token hash stored in `sessions.session_token_hash`).
+- No refresh token.
+- Failed login logging to `failed_attempts` is **deferred** (not part of initial authentication implementation).
+
+### F. Database Impact
+
+- Reads: `users`; subtype `customers` or `employees` as needed.
+- Inserts/updates/deletes: `sessions` (replace existing session for same `user_id`; enforce one-session-per-user).
+- Transaction: **recommended** for session replacement + token issuance consistency.
+- Concurrency: unique `sessions.user_id` and `sessions.session_token_hash` enforce integrity.
+
+---
+
+## C-04 GET /api/auth/me
+
+### A. Endpoint Information
+
+- **Method/URL:** `GET /api/auth/me`
+- **Description:** Return current authenticated user profile/status.
+- **Auth:** Yes (`Bearer` token).
+- **Authorization:** Any authenticated user; suspended users must be rejected.
+- **Status:** Planned.
+- **Status codes:** 200, 401, 403, 500.
+
+### B. Request
+
+- Header: `Authorization: Bearer <access_token>`
+- Body/query: none.
+
+### C. Successful Response (200)
+
+```json
+{
+  "status": "success",
+  "data": {
+    "user": {
+      "id": "123",
+      "full_name": "Ali Ahmad",
+      "email": "ali@example.com",
+      "phone": "0790000000",
+      "role": "CUSTOMER",
+      "status": "ACTIVE",
+      "created_at": "2026-12-15T10:00:00.000Z",
+      "updated_at": "2026-12-15T10:00:00.000Z",
+      "customer": {
+        "national_id": "NID123456",
+        "date_of_birth": "2000-05-10",
+        "address": "Amman, Jordan",
+        "approval_status": "PENDING",
+        "reviewed_by": null,
+        "reviewed_at": null
+      },
+      "employee": null
+    }
+  }
+}
+```
+
+### D. Error Responses
+
+- 401 Unauthorized: missing/invalid/expired token, missing/invalid DB session, or token hash mismatch.
+- 403 Forbidden: suspended user (approved behavior; message PROPOSED).
+- 500 Internal Server Error.
+
+### E. Business Rules
+
+- Protected request validation checks JWT and DB session/token hash/expiration/user status.
+- Suspended users cannot use the API.
+- PENDING/REJECTED customers may access this endpoint to view registration status.
+- Must not expose `password_hash` or `session_token_hash`.
+
+### F. Database Impact
+
+- Reads: `users`, `customers` or `employees`, `sessions`.
+- Updates: `sessions.last_activity_at` (PROPOSED; no DB trigger/automatic update).
+- Transaction: no (or small transaction if updating last activity).
+
+---
+
+## C-05 POST /api/auth/logout
+
+### A. Endpoint Information
+
+- **Method/URL:** `POST /api/auth/logout`
+- **Description:** Invalidate current user session (idempotent for already-logged-out session when JWT is still valid).
+- **Auth:** Yes (valid JWT required).
+- **Authorization:** Valid JWT required. DB session must match when a session exists; if the JWT is valid but the DB session no corresponding DB session exists, return success (idempotent).
+- **Status:** Planned.
+- **Status codes:** 200, 401, 500.
+
+### B. Request
+
+- Header: `Authorization: Bearer <access_token>`
+- Body: none.
+
+### C. Successful Response (200)
+
+Returned when an active matching session is deleted, or when the JWT is valid but the referenced DB session was already deleted by a previous logout.
+
+```json
+{
+  "status": "success",
+  "data": {
+    "message": "Logged out successfully"
+  }
+}
+```
+
+### D. Error Responses
+
+- 401 Unauthorized: missing JWT, invalid JWT signature, or expired JWT.
+- 401 Unauthorized: DB session exists but does not match `sid`, user, or token hash.
+- 401 Unauthorized: DB session is expired.
+- 500 Internal Server Error.
+
+### E. Business Rules
+
+- If JWT is missing, signature is invalid, or JWT is expired: `401 Unauthorized`.
+- If JWT is valid and unexpired but no corresponding DB session exists: return `200 OK` (idempotent logout).
+- If a valid DB session exists and matches the JWT (`sid`/user/token hash) and is not expired: delete that current session only and return `200 OK`.
+- If a DB session exists but does not match `sid`, user, or token hash: `401 Unauthorized`.
+- If the DB session is expired: `401 Unauthorized`.
+- Do not delete other sessions.
+- No refresh token exists.
+
+**Implementation note (approved target design):** current auth middleware verifies JWT only; target design requires DB-session validation for protected routes. Logout must verify the JWT independently (signature/expiry/claims) so it can return `200` for the valid-JWT/already-deleted-session idempotent case, while still rejecting missing/invalid/expired JWTs and never weakening JWT verification.
+
+### F. Database Impact
+
+- Reads: `sessions` (lookup by `sid`/user/token-hash context as designed).
+- Deletes: current matching `sessions` row only (if present).
+- Transaction: no (single-statement delete is sufficient).
+
+---
+
+## C-06 GET /api/customers
+
+### A. Endpoint Information
+
+- **Method/URL:** `GET /api/customers`
+- **Description:** List customers for review/management.
+- **Auth:** Yes.
+- **Authorization:** EMPLOYEE, ADMIN (**TBD** exact matrix). CUSTOMER not allowed unless own-record endpoint used.
+- **Status:** Planned.
+- **Status codes:** 200, 400, 401, 403, 500.
+
+### B. Request
+
+Query params (all optional, PROPOSED):
+| Param | Type | Notes |
+|---|---|---|
+| `approval_status` | enum | `PENDING` \| `APPROVED` \| `REJECTED` |
+| `page` | int | default 1 |
+| `page_size` | int | default 20, max 100 |
+| `sort` | string | `created_at` (default, PROPOSED) |
+| `order` | string | `desc` \| `asc` |
+
+### C. Successful Response (200)
+
+```json
+{
+  "status": "success",
+  "data": {
+    "items": [
+      {
+        "customer_id": "123",
+        "full_name": "Ali Ahmad",
+        "email": "ali@example.com",
+        "phone": "0790000000",
+        "national_id": "NID123456",
+        "date_of_birth": "2000-05-10",
+        "address": "Amman, Jordan",
+        "approval_status": "PENDING",
+        "reviewed_by": null,
+        "reviewed_at": null,
+        "created_at": "2026-12-15T10:00:00.000Z"
+      }
+    ],
+    "pagination": {
+      "page": 1,
+      "page_size": 20,
+      "total_items": 1,
+      "total_pages": 1
+    }
+  }
+}
+```
+
+Note: `customer_id` in this API is the customer's `customers.user_id` / `users.user_id` (BIGINT string). There is no separate `customers.customer_id` column in schema.
+
+### D. Errors
+
+- 400 invalid query.
+- 401 unauthorized.
+- 403 forbidden.
+
+### E. Business Rules
+
+- Only authorized staff can list customers.
+- Do not expose password hashes.
+
+### F. Database Impact
+
+- Reads: `customers`, `users` (join on `customers.user_id = users.user_id`).
+- Writes: none.
+- Transaction: no.
+
+---
+
+## C-07 GET /api/customers/:customer_id
+
+### A. Endpoint Information
+
+- **Method/URL:** `GET /api/customers/:customer_id`
+- **Description:** Get customer details.
+- **Auth:** Yes.
+- **Authorization:** EMPLOYEE/ADMIN, or CUSTOMER only for own `customer_id` (**PROPOSED/TBD**).
+- **Status:** Planned.
+- **Status codes:** 200, 400, 401, 403, 404, 500.
+
+### B. Request
+
+Path params:
+| Param | Type | Required | Notes |
+|---|---|---:|---|
+| `customer_id` | string (BIGINT) | yes | Customer's `customers.user_id` / `users.user_id` |
+
+### C. Successful Response (200)
+
+```json
+{
+  "status": "success",
+  "data": {
+    "customer": {
+      "customer_id": "123",
+      "full_name": "Ali Ahmad",
+      "email": "ali@example.com",
+      "phone": "0790000000",
+      "role": "CUSTOMER",
+      "status": "ACTIVE",
+      "national_id": "NID123456",
+      "date_of_birth": "2000-05-10",
+      "address": "Amman, Jordan",
+      "approval_status": "PENDING",
+      "reviewed_by": null,
+      "reviewed_at": null,
+      "created_at": "2026-12-15T10:00:00.000Z"
+    }
+  }
+}
+```
+
+### D. Errors
+
+- 400 invalid id format.
+- 401 unauthorized.
+- 403 forbidden (not owner/not staff, or suspended).
+- 404 customer not found.
+
+### E. Business Rules
+
+- Ownership check required for CUSTOMER role.
+- PENDING/REJECTED customer may view own status via this endpoint or `/auth/me` (PROPOSED scope; approved principle is that they may view registration status).
+
+### F. Database Impact
+
+- Reads: `customers`, `users`, optionally employee reviewer identity resolution for display (TBD).
+- Writes: none.
+
+---
+
+## C-08 PATCH /api/customers/:customer_id/approval
+
+### A. Endpoint Information
+
+- **Method/URL:** `PATCH /api/customers/:customer_id/approval`
+- **Description:** Approve or reject a customer registration.
+- **Auth:** Yes.
+- **Authorization:** EMPLOYEE or ADMIN (**TBD** exact matrix).
+- **Status:** Planned.
+- **Status codes:** 200, 400, 401, 403, 404, 409, 500.
+
+### B. Request
+
+Path: `customer_id` (string BIGINT; customer's `customers.user_id`).
+
+Body:
+| Field | Type | Required | Validation / Notes |
+|---|---|---:|---|
+| `approval_status` | string enum | yes | `APPROVED` or `REJECTED` |
+
+Example:
+
+```json
+{
+  "approval_status": "APPROVED"
+}
+```
+
+### C. Successful Response (200)
+
+```json
+{
+  "status": "success",
+  "data": {
+    "customer": {
+      "customer_id": "123",
+      "approval_status": "APPROVED",
+      "reviewed_by": "10",
+      "reviewed_at": "2026-12-15T11:00:00.000Z"
+    }
+  }
+}
+```
+
+Note: `reviewed_by` is the reviewing employee's `employees.user_id` (BIGINT string), which is the same value as that employee's `users.user_id`; backend resolves it from the authenticated user.
+
+### D. Errors
+
+- 400 invalid body/id.
+- 401 unauthorized.
+- 403 forbidden.
+- 404 customer not found.
+- 409 conflict if already reviewed (PROPOSED) or invalid state transition.
+
+### E. Business Rules
+
+- Only authorized employee/admin can review.
+- Reviewer and review time must be recorded.
+- `reviewed_by` must reference an existing employee record (resolved from authenticated employee user).
+- Decision change after APPROVED/REJECTED is **TBD**.
+- Banking operations require APPROVED customer.
+
+### F. Database Impact
+
+- Reads: `customers`, `users`, `employees` (resolve reviewer employee record).
+- Updates: `customers.approval_status`, `customers.reviewed_by`, `customers.reviewed_at`.
+- Inserts (PROPOSED): `audit_logs` entry.
+- Transaction: recommended (state check + update + audit).
+
+---
+
+## C-09 POST /api/accounts
+
+### A. Endpoint Information
+
+- **Method/URL:** `POST /api/accounts`
+- **Description:** Open a bank account for an approved customer.
+- **Auth:** Yes.
+- **Authorization:** EMPLOYEE or ADMIN (**TBD** exact matrix).
+- **Status:** Planned.
+- **Status codes:** 201, 400, 401, 403, 404, 409, 500.
+
+### B. Request
+
+Body:
+| Field | Type | Required | Validation / Notes |
+|---|---|---:|---|
+| `customer_id` | string (BIGINT) | yes | Existing approved customer (`customers.user_id`) |
+| `account_type_id` | string (BIGINT) | yes | Existing account type ID (`account_types.account_type_id`) |
+
+Example (illustrative IDs):
+
+```json
+{
+  "customer_id": "123",
+  "account_type_id": "<existing_account_type_id>"
+}
+```
+
+**Account number:** generated server-side by backend (approved direction for this contract correction). Do not accept client-controlled `account_number` without an explicit approved decision.
+
+### C. Successful Response (201)
+
+```json
+{
+  "status": "success",
+  "data": {
+    "account": {
+      "account_id": "55",
+      "account_number": "ACC-000123",
+      "customer_id": "123",
+      "account_type": {
+        "account_type_id": "<account_type_id>",
+        "name": "SAVINGS"
+      },
+      "opened_by_employee_id": "10",
+      "balance": "0.00",
+      "status": "ACTIVE",
+      "opened_at": "2026-12-15T11:10:00.000Z",
+      "closed_at": null
+    }
+  }
+}
+```
+
+Notes: `opened_by_employee_id` is the employee's `employees.user_id` (BIGINT string), resolved from the authenticated user; not a client-supplied value. `balance` is a decimal string (PROPOSED convention).
+
+### D. Errors
+
+- 400 invalid input.
+- 401/403 auth errors.
+- 404 customer/account type not found.
+- 409 conflict: customer not approved (PROPOSED), customer already has non-closed account (`uq_bank_accounts_one_nonclosed_per_customer`), duplicate generated account number (retry/regenerate; implementation detail).
+
+### E. Business Rules
+
+- Customer must be APPROVED before account opening.
+- At most one non-closed account per customer (DB partial unique index).
+- New account starts ACTIVE with balance 0.00 (schema defaults).
+- `opened_by_employee_id` must be the acting employee (resolved via `employees.user_id = authenticated user id`).
+
+### F. Database Impact
+
+- Reads: `customers`, `users`, `account_types`, `employees`.
+- Inserts: `bank_accounts`.
+- Updates: none.
+- Transaction: recommended.
+
+---
+
+## C-10 GET /api/accounts
+
+### A. Endpoint Information
+
+- **Method/URL:** `GET /api/accounts`
+- **Description:** List bank accounts (role-scoped).
+- **Auth:** Yes.
+- **Authorization:** CUSTOMER sees own accounts only; EMPLOYEE/ADMIN list scope TBD.
+- **Status:** Planned.
+- **Status codes:** 200, 400, 401, 403, 500.
+
+### B. Request
+
+Query params (PROPOSED):
+| Param | Type | Notes |
+|---|---|---|
+| `customer_id` | string BIGINT | EMPLOYEE/ADMIN only (TBD) |
+| `status` | enum | `ACTIVE` \| `FROZEN` \| `CLOSED` |
+| `page`, `page_size` | int | pagination |
+
+### C. Successful Response (200)
+
+```json
+{
+  "status": "success",
+  "data": {
+    "items": [
+      {
+        "account_id": "55",
+        "account_number": "ACC-000123",
+        "customer_id": "123",
+        "account_type": {
+          "account_type_id": "<account_type_id>",
+          "name": "SAVINGS"
+        },
+        "balance": "0.00",
+        "status": "ACTIVE",
+        "opened_at": "2026-12-15T11:10:00.000Z",
+        "closed_at": null
+      }
+    ],
+    "pagination": {
+      "page": 1,
+      "page_size": 20,
+      "total_items": 1,
+      "total_pages": 1
+    }
+  }
+}
+```
+
+### D. Errors
+
+- 400 invalid query.
+- 401/403 auth.
+
+### E. Business Rules
+
+- CUSTOMER must not see other customers' accounts.
+- Sensitive/internal fields limited to business-needed data.
+
+### F. Database Impact
+
+- Reads: `bank_accounts`, `account_types`, `customers`.
+- Writes: none.
+
+---
+
+## C-11 GET /api/accounts/:account_id
+
+### A. Endpoint Information
+
+- **Method/URL:** `GET /api/accounts/:account_id`
+- **Description:** Get bank account details.
+- **Auth:** Yes.
+- **Authorization:** Owner CUSTOMER or EMPLOYEE/ADMIN (TBD).
+- **Status:** Planned.
+- **Status codes:** 200, 400, 401, 403, 404, 500.
+
+### B. Request
+
+Path: `account_id` (string BIGINT).
+
+### C. Successful Response (200)
+
+Same account object as C-10 item.
+
+### D. Errors
+
+- 400 invalid id.
+- 401/403 auth.
+- 404 not found.
+
+### E. Business Rules
+
+- Ownership/role check required.
+
+### F. Database Impact
+
+- Reads: `bank_accounts`, `account_types`, `customers`.
+
+---
+
+## C-12 POST /api/transactions/deposits
+
+### A. Endpoint Information
+
+- **Method/URL:** `POST /api/transactions/deposits`
+- **Description:** Employee deposit into a customer account.
+- **Auth:** Yes.
+- **Authorization:** EMPLOYEE or ADMIN (TBD).
+- **Status:** Planned.
+- **Status codes:** 201, 400, 401, 403, 404, 409, 500.
+
+### B. Request
+
+Headers:
+
+- `Authorization: Bearer <token>`
+- `Idempotency-Key: <uuid>` (**PROPOSED required**)
+
+Body:
+| Field | Type | Required | Validation / Notes |
+|---|---|---:|---|
+| `destination_account_id` | string BIGINT | yes | target account |
+| `amount` | string decimal | yes | > 0.00, max 2 decimals, <= `numeric(15,2)` range |
+| `description` | string | no | max length TBD (DB text) |
+
+Example:
+
+```json
+{
+  "destination_account_id": "55",
+  "amount": "100.00",
+  "description": "Cash deposit"
+}
+```
+
+### C. Successful Response (201)
+
+```json
+{
+  "status": "success",
+  "data": {
+    "transaction": {
+      "transaction_id": "900",
+      "transaction_type": "DEPOSIT",
+      "status": "COMPLETED",
+      "source_account_id": null,
+      "destination_account_id": "55",
+      "initiated_by_user_id": "10",
+      "processed_by_employee_id": "10",
+      "amount": "100.00",
+      "fee_amount": "0.00",
+      "total_amount": "100.00",
+      "reference_transaction_id": null,
+      "idempotency_key": "3f2504e0-4f89-11d3-9a0c-0305e82c3301",
+      "description": "Cash deposit",
+      "created_at": "2026-12-15T11:20:00.000Z",
+      "completed_at": "2026-12-15T11:20:00.000Z"
+    }
+  }
+}
+```
+
+Notes: `total_amount` is a **calculated API response field** (not a DB column). For deposit, `total_amount = amount + fee_amount`. `processed_by_employee_id` is the employee's `employees.user_id` resolved from the authenticated user.
+
+### D. Errors
+
+- 400 invalid amount/body/idempotency key.
+- 401/403 auth.
+- 404 account not found.
+- 409 not allowed (account not ACTIVE, customer not APPROVED, duplicate idempotency key payload conflict), PROPOSED messages.
+- 500 internal error.
+
+### E. Business Rules
+
+- Employee-processed deposit.
+- Destination account must be ACTIVE.
+- Customer must be APPROVED.
+- Amount positive.
+- Fee is 0.00 EGP (reference data).
+- Completed financial operation must be atomic and produce balanced journal entry.
+- No negative balance impact (deposit increases balance).
+
+### F. Database Impact
+
+- Reads: `users`/role, `employees` (resolve acting employee), `bank_accounts` (lock), `customers` (approval), `transaction_types` (DEPOSIT), `fees`, `ledger_accounts`.
+- Inserts: `transactions`, `journal_entries`, `journal_entry_lines` (2+ lines), `audit_logs` (PROPOSED).
+- Updates: `bank_accounts.balance` (destination +amount).
+- Failed path (PROPOSED): insert `failed_attempts` (no partial financial writes). Financial-operation failure logging through `failed_attempts` is not yet implemented unless current source code proves otherwise.
+- Transaction: **required**.
+
+---
+
+## C-13 POST /api/transactions/withdrawals
+
+### A. Endpoint Information
+
+- **Method/URL:** `POST /api/transactions/withdrawals`
+- **Description:** Employee withdrawal from a customer account.
+- **Auth:** Yes.
+- **Authorization:** EMPLOYEE or ADMIN (TBD).
+- **Status:** Planned.
+- **Status codes:** 201, 400, 401, 403, 404, 409, 500.
+
+### B. Request
+
+Headers: `Authorization`, `Idempotency-Key` (PROPOSED).
+
+Body:
+| Field | Type | Required | Validation / Notes |
+|---|---|---:|---|
+| `source_account_id` | string BIGINT | yes | source account |
+| `amount` | string decimal | yes | > 0.00 |
+| `description` | string | no | optional |
+
+Example:
+
+```json
+{
+  "source_account_id": "55",
+  "amount": "100.00",
+  "description": "Cash withdrawal"
+}
+```
+
+### C. Successful Response (201)
+
+```json
+{
+  "status": "success",
+  "data": {
+    "transaction": {
+      "transaction_id": "901",
+      "transaction_type": "WITHDRAWAL",
+      "status": "COMPLETED",
+      "source_account_id": "55",
+      "destination_account_id": null,
+      "initiated_by_user_id": "10",
+      "processed_by_employee_id": "10",
+      "amount": "100.00",
+      "fee_amount": "10.00",
+      "total_amount": "110.00",
+      "reference_transaction_id": null,
+      "idempotency_key": "7b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed",
+      "description": "Cash withdrawal",
+      "created_at": "2026-12-15T11:25:00.000Z",
+      "completed_at": "2026-12-15T11:25:00.000Z"
+    }
+  }
+}
+```
+
+Note: `total_amount` is a **calculated API response field** (not a DB column). For withdrawal, `total_amount = amount + fee_amount` (total debited from source).
+
+### D. Errors
+
+- 400 invalid input.
+- 401/403 auth.
+- 404 account not found.
+- 409 insufficient funds (amount+fee), inactive account, customer not approved, idempotency conflict.
+
+### E. Business Rules
+
+- Employee-processed withdrawal.
+- Source account ACTIVE and customer APPROVED.
+- Fee 10.00 EGP (reference data).
+- Sufficient balance for `amount + fee`.
+- Balance cannot go negative.
+- Atomic DB transaction + balanced journal entries.
+
+### F. Database Impact
+
+- Reads: `bank_accounts` (lock), `customers`, `employees` (acting employee), `transaction_types`, `fees`, `ledger_accounts`, `users`.
+- Inserts: `transactions`, `journal_entries`, `journal_entry_lines`, `audit_logs` (PROPOSED), `failed_attempts` on failed business attempt (PROPOSED; not yet implemented unless source code proves otherwise).
+- Updates: `bank_accounts.balance` (decrease by amount+fee).
+- Transaction: **required**.
+
+---
+
+## C-14 POST /api/transactions/transfers
+
+### A. Endpoint Information
+
+- **Method/URL:** `POST /api/transactions/transfers`
+- **Description:** Internal transfer from customer's own account to another internal account. Supports two amount modes.
+- **Auth:** Yes.
+- **Authorization:** CUSTOMER (owner of source account; approved customer + active account rules). Employee/admin initiation TBD.
+- **Status:** Planned.
+- **Status codes:** 201, 400, 401, 403, 404, 409, 500.
+
+### B. Request
+
+Headers: `Authorization`, `Idempotency-Key` (PROPOSED).
+
+Body:
+| Field | Type | Required | Validation / Notes |
+|---|---|---:|---|
+| `source_account_id` | string BIGINT | yes | Must belong to authenticated customer |
+| `destination_account_id` | string BIGINT | yes | Internal target account; must differ from source |
+| `amount` | string decimal | yes | > 0.00, decimal string, max 2 decimals |
+| `amount_mode` | string enum | yes | `RECIPIENT_AMOUNT` or `TOTAL_DEBIT` |
+| `description` | string | no | optional |
+| `beneficiary_id` | string BIGINT | no | **TBD/PROPOSED**; only if business decides beneficiaries are mandatory |
+
+**Amount mode semantics (approved):**
+
+- `RECIPIENT_AMOUNT`: the entered `amount` is the amount the recipient should receive. The transfer fee is added to calculate the sender's total debit.
+- `TOTAL_DEBIT`: the entered `amount` is the sender's total debit, including the fee. The fee is deducted to calculate the recipient amount.
+- The sender pays the fee in both modes.
+
+**Fee source (approved direction):** use the configured transfer fee from the `fees` table (by TRANSFER transaction type). Do not hardcode fee values in business logic. Examples below use 10.00 EGP only as reference data.
+
+**Calculation examples (reference fee 10.00 EGP):**
+
+- `amount_mode = "RECIPIENT_AMOUNT"`, `amount = "1000.00"` => recipient receives `1000.00`, fee `10.00`, sender total debit `1010.00`.
+- `amount_mode = "TOTAL_DEBIT"`, `amount = "1000.00"` => sender total debit `1000.00`, fee `10.00`, recipient receives `990.00`.
+
+**Validation requirements:**
+
+- `amount_mode` is required and must be one of the allowed values.
+- `amount` must be positive.
+- For `TOTAL_DEBIT`, entered `amount` (total debit) must be greater than the transfer fee so recipient amount is > 0.00.
+- For `RECIPIENT_AMOUNT`, entered `amount` is recipient amount; sender total debit is `entered amount + fee`.
+- For `TOTAL_DEBIT`, entered `amount` is sender total debit; recipient amount is `entered amount - fee`.
+- Source and destination must be different, ACTIVE, and eligible.
+- Source must belong to authenticated APPROVED customer.
+- Sufficient available balance for computed sender total debit.
+- Daily transfer limit 50,000.00 EGP applies to transfers (**UNDECIDED** whether the limit is based on recipient amount or sender total debit).
+
+Example (`TOTAL_DEBIT`):
+
+```json
+{
+  "source_account_id": "55",
+  "destination_account_id": "77",
+  "amount": "1000.00",
+  "amount_mode": "TOTAL_DEBIT",
+  "description": "Rent transfer"
+}
+```
+
+### C. Successful Response (201)
+
+```json
+{
+  "status": "success",
+  "data": {
+    "transaction": {
+      "transaction_id": "902",
+      "transaction_type": "TRANSFER",
+      "status": "COMPLETED",
+      "source_account_id": "55",
+      "destination_account_id": "77",
+      "initiated_by_user_id": "123",
+      "processed_by_employee_id": null,
+      "amount": "990.00",
+      "fee_amount": "10.00",
+      "total_amount": "1000.00",
+      "amount_mode": "TOTAL_DEBIT",
+      "requested_amount": "1000.00",
+      "reference_transaction_id": null,
+      "idempotency_key": "1f8f8d4a-6d8a-4d3e-9a8e-4e7e7f5a1234",
+      "description": "Rent transfer",
+      "created_at": "2026-12-15T11:30:00.000Z",
+      "completed_at": "2026-12-15T11:30:00.000Z"
+    }
+  }
+}
+```
+
+**Response field semantics (PROPOSED contract):**
+
+- `amount`: recipient-received transfer amount (stored in `transactions.amount`).
+- `fee_amount`: transfer fee (`transactions.fee_amount`).
+- `total_amount`: **calculated API response field** (not a DB column) = sender total debit = `amount + fee_amount`.
+- `amount_mode`: echoed request mode (not a DB column). It may be returned in the POST transfer response because it is available from the request.
+- `requested_amount`: echoed original requested amount from input (not a DB column). It may be returned in the POST transfer response because it is available from the request.
+- `amount_mode` and `requested_amount` are **not persisted transaction columns**; do not promise them in GET transaction endpoints unless a persistence mechanism is separately approved and implemented.
+- `processed_by_employee_id`: `null` for customer-initiated transfer (matches schema rule for TRANSFER).
+
+### D. Errors
+
+- 400 invalid input (same account, bad amount/mode, TOTAL_DEBIT <= fee, missing fields).
+- 401/403 unauthorized/not owner/not approved/suspended.
+- 404 source/destination/beneficiary not found.
+- 409 insufficient funds, inactive/frozen/closed account, daily limit exceeded, beneficiary mismatch (if rule enabled), idempotency conflict.
+
+### E. Business Rules
+
+- Customer-initiated internal transfer.
+- Source and destination must be eligible and ACTIVE.
+- Source must belong to authenticated APPROVED customer.
+- Sender pays the fee in both modes.
+- Use configured transfer fee from `fees` table (not hardcoded).
+- Sufficient balance for computed sender total debit (mode-dependent calculation).
+- Daily transfer limit 50,000.00 EGP (reference data); **UNDECIDED** whether the limit is based on recipient amount or sender total debit.
+- Atomic operation; no partial debit/credit.
+- Balanced journal entries required.
+- Idempotency required/recommended (PROPOSED mechanism).
+
+### F. Database Impact
+
+- Reads: `users`, `customers`, `bank_accounts` (source+destination, locked), `transaction_types`, `fees`, `transaction_limits`, `transactions` (daily total), `beneficiaries` (if used), `ledger_accounts`.
+- Inserts: `transactions`, `journal_entries`, `journal_entry_lines`, `failed_attempts` (PROPOSED on rejected business attempt; deferred/not initial implementation), `audit_logs` (PROPOSED).
+- Updates: `bank_accounts.balance` for source and destination.
+- Transaction: **required** with row locking.
+
+---
+
+## C-15 GET /api/transactions
+
+### A. Endpoint Information
+
+- **Method/URL:** `GET /api/transactions`
+- **Description:** List transactions (role-scoped).
+- **Auth:** Yes.
+- **Authorization:** CUSTOMER sees own related transactions; EMPLOYEE/ADMIN scope TBD.
+- **Status:** Planned.
+- **Status codes:** 200, 400, 401, 403, 500.
+
+### B. Request
+
+Query params (PROPOSED):
+| Param | Type | Notes |
+|---|---|---|
+| `account_id` | string BIGINT | filter by source/destination participation |
+| `transaction_type` | enum | `DEPOSIT` \| `WITHDRAWAL` \| `TRANSFER` \| `REVERSAL` |
+| `status` | enum | `PENDING` \| `COMPLETED` \| `FAILED` \| `REVERSED` |
+| `from` | ISO datetime/date | created_at lower bound (format TBD) |
+| `to` | ISO datetime/date | created_at upper bound (format TBD) |
+| `page`, `page_size`, `sort`, `order` | pagination | default `created_at desc` (PROPOSED) |
+
+### C. Successful Response (200)
+
+```json
+{
+  "status": "success",
+  "data": {
+    "items": [
+      {
+        "transaction_id": "902",
+        "transaction_type": "TRANSFER",
+        "status": "COMPLETED",
+        "source_account_id": "55",
+        "destination_account_id": "77",
+        "initiated_by_user_id": "123",
+        "processed_by_employee_id": null,
+        "amount": "990.00",
+        "fee_amount": "10.00",
+        "total_amount": "1000.00",
+        "reference_transaction_id": null,
+        "created_at": "2026-12-15T11:30:00.000Z",
+        "completed_at": "2026-12-15T11:30:00.000Z"
+      }
+    ],
+    "pagination": {
+      "page": 1,
+      "page_size": 20,
+      "total_items": 1,
+      "total_pages": 1
+    }
+  }
+}
+```
+
+Note: `total_amount` is calculated (`amount + fee_amount`), not a DB column.
+
+### D. Errors
+
+- 400 invalid filters.
+- 401/403 auth.
+
+### E. Business Rules
+
+- CUSTOMER access limited to own accounts/initiated transactions.
+- Do not expose unrelated customer data.
+
+### F. Database Impact
+
+- Reads: `transactions`, `transaction_types`, `bank_accounts` (ownership scoping), optionally `users`.
+
+---
+
+## C-16 GET /api/transactions/:transaction_id
+
+### A. Endpoint Information
+
+- **Method/URL:** `GET /api/transactions/:transaction_id`
+- **Description:** Get transaction details.
+- **Auth:** Yes.
+- **Authorization:** Participant/owner CUSTOMER or EMPLOYEE/ADMIN (TBD).
+- **Status:** Planned.
+- **Status codes:** 200, 400, 401, 403, 404, 500.
+
+### B. Request
+
+Path: `transaction_id` (string BIGINT).
+
+### C. Successful Response (200)
+
+```json
+{
+  "status": "success",
+  "data": {
+    "transaction": {
+      "transaction_id": "902",
+      "transaction_type": "TRANSFER",
+      "status": "COMPLETED",
+      "source_account_id": "55",
+      "destination_account_id": "77",
+      "initiated_by_user_id": "123",
+      "processed_by_employee_id": null,
+      "amount": "990.00",
+      "fee_amount": "10.00",
+      "total_amount": "1000.00",
+      "reference_transaction_id": null,
+      "idempotency_key": "1f8f8d4a-6d8a-4d3e-9a8e-4e7e7f5a1234",
+      "description": "Rent transfer",
+      "created_at": "2026-12-15T11:30:00.000Z",
+      "completed_at": "2026-12-15T11:30:00.000Z"
+    }
+  }
+}
+```
+
+Note: `total_amount` is calculated (`amount + fee_amount`), not a DB column.
+
+### D. Errors
+
+- 400 invalid id.
+- 401/403 auth.
+- 404 not found / not visible.
+
+### E. Business Rules
+
+- Ownership/visibility check required.
+- Hide internal-only fields unless role-authorized (TBD).
+
+### F. Database Impact
+
+- Reads: `transactions`, `transaction_types`, `bank_accounts` (ownership check), optionally `journal_entries` summary.
+
+---
+
+## 4. Proposed Contracts for Selected Additional Endpoints (summary)
+
+### A-01 POST /api/transactions/:transaction_id/reversal (Planned, P2)
+
+- **Auth:** EMPLOYEE/ADMIN (TBD). `Idempotency-Key` recommended (PROPOSED).
+- **Body:** `{ "reason": "string" }` (PROPOSED). `reason` is required by approved decision; validation constraints TBD.
+- **Rules (approved):**
+  - Only a successfully completed transaction (`COMPLETED`) can be reversed.
+  - Reversal creates a separate transaction of type `REVERSAL`.
+  - The reversal transaction references the original transaction through `reference_transaction_id`.
+  - A separate reversing journal entry is created. The original journal entry is never modified or deleted.
+  - The original transaction's financial fields remain unchanged.
+  - After the reversal succeeds, the original transaction's status changes from `COMPLETED` to `REVERSED`.
+  - The new reversal transaction has its own status, normally `COMPLETED` after successful execution.
+  - Balance restoration, reversal transaction creation, reversal journal entry creation, and the original transaction status update must happen atomically in one database transaction.
+  - If any step fails, the entire operation must roll back.
+  - Prevent duplicate reversal of the same original transaction, consistent with existing DB uniqueness constraint.
+- **Important wording distinction:** the original transaction is not entirely unchanged: its status changes. Its financial data and original journal entry remain unchanged.
+- **DB support:** `reference_transaction_id` FK to `transactions.transaction_id`; partial unique index `uq_transactions_single_reversal_reference` prevents more than one reversal referencing the same original.
+- **DB impact:** reads original `transactions` + accounts (lock) + types/fees/ledger; inserts reversal transaction + journal entry + journal lines; updates account balances as needed; updates original transaction status to `REVERSED` (approved) as part of the same DB transaction; audit/failed-attempt logging PROPOSED.
+- **Errors:** 400/401/403/404/409 (not completed/already reversed/invalid state).
+
+### A-02 GET /api/accounts/:account_id/transactions (Planned)
+
+- Role-scoped list of transactions where the account is source or destination.
+- Convenience endpoint scoped to one account; must use same authorization/filtering semantics as C-15 to avoid duplication/divergence. If implemented, C-15 may remain the general query endpoint.
+
+### A-03 GET /api/beneficiaries (Planned)
+
+- CUSTOMER lists own beneficiaries.
+- Reads: `beneficiaries`, `bank_accounts`, `customers`.
+
+### A-04 POST /api/beneficiaries (Planned)
+
+- CUSTOMER creates beneficiary for own profile.
+- Body (PROPOSED): `beneficiary_account_id` (string BIGINT, required), `nickname` (string, optional).
+- Rules: own approved customer context (TBD), no self-beneficiary (PROPOSED), unique per customer/account (DB unique), beneficiary account must exist.
+- DB: read customer/account; insert `beneficiaries`.
+
+### A-05 DELETE /api/beneficiaries/:beneficiary_id (Planned)
+
+- CUSTOMER deletes own beneficiary only.
+- DB: read/verify ownership; delete `beneficiaries` row.
+
+### A-06 GET /api/fees (Planned)
+
+- Read-only config endpoint for authorized staff (TBD). Source of values is DB table `fees`.
+- DB: reads `fees`, `transaction_types`.
+
+### A-07 GET /api/transaction-limits (Planned)
+
+- Read-only config endpoint for authorized staff (TBD). Source of values is DB table `transaction_limits`.
+- DB: reads `transaction_limits`, `transaction_types`.
+
+### A-08 GET /api/audit-logs (Planned)
+
+- Read-only, highly restricted (ADMIN/TBD). Paginated/filterable by date/user/entity/action (PROPOSED).
+- DB: reads `audit_logs`, `users`.
+
+### A-09 GET /api/failed-attempts (Planned)
+
+- Read-only, highly restricted (ADMIN/TBD). Paginated/filterable by date/user/type (PROPOSED).
+- DB: reads `failed_attempts`, `users`, `transaction_types`, `bank_accounts`.
+- Note: failed login-attempt logging is deferred. Financial-operation failure logging through `failed_attempts` is not yet implemented unless current source code proves otherwise. Endpoint may exist later as a read-only view.
+
+### A-10 GET /api/reports/daily-transaction-summary (Planned)
+
+- Aggregated read from `transactions`/`transaction_types`; no table mutation.
+- Date range/filter rules PROPOSED/TBD.
+
+### A-11 GET /api/transactions/:transaction_id/journal-entry (Planned)
+
+- Read `journal_entries` + `journal_entry_lines` + `ledger_accounts` for a transaction; restricted to EMPLOYEE/ADMIN (TBD).
+
+### A-12 PATCH /api/accounts/:account_id/status (Planned)
+
+- Body: `{ "status": "FROZEN" | "ACTIVE" | "CLOSED" }` (PROPOSED).
+- Closing requires zero balance and no pending transactions (business rule). Freeze/unfreeze rules TBD.
+- DB: reads `bank_accounts` (+ pending tx checks); updates `bank_accounts`.
+
+## 5. Error Catalog (reference; messages mostly PROPOSED except implemented cases)
+
+| HTTP | When                                                                                                                                                           | Message example                                                                     |
+| ---: | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+|  400 | Validation/invalid JSON/invalid id                                                                                                                             | `Validation failed`, `Invalid JSON body`                                            |
+|  401 | Missing/invalid/expired JWT, bad credentials, or protected-request auth failure (e.g., DB session missing/expired/mismatch for non-logout protected endpoints) | `Missing or malformed authorization header`, `Invalid email or password` (PROPOSED) |
+|  403 | Role/ownership/suspended/not approved for action                                                                                                               | `Forbidden`, `Account is suspended` (PROPOSED)                                      |
+|  404 | Resource not found                                                                                                                                             | `Customer not found`                                                                |
+|  409 | Unique conflict/state conflict/insufficient funds/limit/idempotency                                                                                            | `Email already exists`, `Insufficient funds` (PROPOSED)                             |
+|  413 | Payload too large                                                                                                                                              | `Request body too large`                                                            |
+|  500 | Unexpected/internal                                                                                                                                            | `Internal Server Error`                                                             |
+
+**Logout idempotency exception (approved):**
+
+- A valid, unexpired JWT with no corresponding DB session returns `200 OK` for C-05.
+- A missing, invalid, or expired JWT returns `401 Unauthorized`.
+- An existing DB session that does not match the JWT's `sid`, user ID, or token hash returns `401 Unauthorized`.
+- An expired DB session returns `401 Unauthorized`.
+
+**Logout/auth 401 distinction (approved):**
+
+- Missing/invalid/expired JWT => `401` (including logout).
+- JWT valid but no DB session linked because it was already deleted by a previous logout => `200` for C-05 logout only (idempotent repeated logout).
+- DB session exists but does not match `sid` / user / token hash => `401`.
+- DB session expired => `401`.
+- Do not use `revoked` as a reason to return `401` for the "JWT valid but session already deleted by previous logout" case.
+
+## 6. Consistency / Discrepancy Notes
+
+- `GET /api/health` is implemented but uses `{success,message}` not `{status,data}`. This is an existing contract inconsistency (TBD to normalize).
+- Auth middleware currently validates JWT signature/payload only; it does not yet check DB session/token hash/expiry/user status. Approved decision requires DB-session-backed validation; implementation must align (planned).
+- `src/dtos/jwt.dto.ts` currently types `id` and `role` only; approved decision requires `sid` claim as well. This is a known implementation/doc gap (planned).
+- `customers.user_id` is the customer identifier in DB (no separate `customer_id` column). API path param name `customer_id` is a contract naming choice but must map to `customers.user_id`.
+- Employee-referenced fields (`processed_by_employee_id`, `opened_by_employee_id`, `reviewed_by`) are FKs to `employees.user_id` (same value as employee's `users.user_id`). JWT identifies user; backend resolves employee record by `employees.user_id`.
+- `transactions.total_amount` does not exist in DB; if returned by API it is a calculated field (`amount + fee_amount` for normal debit/credit semantics as documented per endpoint).
+- `validate_transaction_consistency()` exists in DB but is not trigger-attached; backend must enforce equivalent transaction-shape rules.
+- Failed login-attempt logging is deferred. Financial-operation failure logging through `failed_attempts` is not yet implemented unless current source code proves otherwise. Do not describe proposed logging as existing implemented behavior.
+- Reversal (approved): only COMPLETED transactions can be reversed; reversal creates a separate `REVERSAL` transaction referencing the original (`reference_transaction_id`) with its own reversing journal entry; original financial fields and original journal entry remain unchanged; after successful reversal the original transaction status changes from `COMPLETED` to `REVERSED`; reversal transaction has its own status (normally `COMPLETED` on success); balance restoration + reversal records + original status update are atomic in one DB transaction; duplicate reversals prevented.
+- Daily transfer limit (50,000.00 EGP) basis is UNDECIDED (recipient amount vs sender total debit vs other definition).
+- `sessions.last_activity_at`, `users.updated_at`, and audit/failed-attempt writes have no automatic DB trigger behavior; service logic must define writes where approved.
