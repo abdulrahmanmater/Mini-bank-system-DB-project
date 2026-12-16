@@ -1489,6 +1489,119 @@ Example:
 
 ---
 
+## C-16A GET /api/accounts/:account_id/statement
+
+### A. Endpoint Information
+
+- **Method/URL:** `GET /api/accounts/:account_id/statement`
+- **Description:** Get an account statement built from `journal_entry_lines` (journal lines as source of truth). Returns opening/closing balances, per-entry items with running balances, a per-transaction-type summary, and paginated results for a configurable inclusive date range.
+- **Auth:** Yes.
+- **Authorization:** Owner `CUSTOMER` (own accounts only; `403` for another customer's account) or `EMPLOYEE`/`ADMIN` (any existing account). Missing account returns `404`.
+- **Status:** Implemented in code and runtime-verified against a disposable PostgreSQL copy (all statement integration tests pass); the live project database was not modified.
+- **Status codes:** 200, 400, 401, 403, 404, 500.
+
+### B. Request
+
+Headers: `Authorization: Bearer <token>`
+
+Path: `account_id` (positive PostgreSQL BIGINT string within BIGINT range; malformed/overflowing/zero values return `400`).
+
+Query params (all optional):
+
+| Param | Type | Required | Notes |
+|---|---|---:|---|
+| `from` | ISO 8601 datetime with timezone offset | no | `journal_entry_lines.entry_date >= from` (inclusive). When omitted, period starts at account inception (opening balance = `0.00`). Must include a timezone offset (e.g. `Z` or `+05:00`); naive datetimes are rejected with `400`. |
+| `to` | ISO 8601 datetime with timezone offset | no | `journal_entry_lines.entry_date <= to` (inclusive). When omitted, period extends through the latest accounting entry. `from > to` is rejected with `400`. |
+| `transaction_type` | enum | no | `DEPOSIT` \| `WITHDRAWAL` \| `TRANSFER` \| `REVERSAL`. Filter applies to summary buckets and items only (not balances). |
+| `status` | enum | no | `PENDING` \| `COMPLETED` \| `FAILED` \| `REVERSED`. Filter applies to summary buckets and items only (not balances). |
+| `page` | int | no | default `1`, minimum `1` |
+| `page_size` | int | no | default `20`, range `1..100` |
+| `order` | string | no | `asc` \| `desc` (default `desc`) |
+
+### C. Successful Response (200)
+
+```json
+{
+  "status": "success",
+  "data": {
+    "account_id": "55",
+    "account_number": "1234567890123456",
+    "from": "2026-01-01T00:00:00.000Z",
+    "to": "2026-12-31T23:59:59.000Z",
+    "summary": {
+      "opening_balance": "1000.00",
+      "closing_balance": "1100.00",
+      "total_debits": "0.00",
+      "total_credits": "100.00",
+      "net_change": "100.00",
+      "by_type": [
+        {
+          "transaction_type": "DEPOSIT",
+          "count": 1,
+          "total_debit": "0.00",
+          "total_credit": "100.00"
+        }
+      ]
+    },
+    "items": [
+      {
+        "transaction_id": "901",
+        "transaction_type": "DEPOSIT",
+        "status": "COMPLETED",
+        "entry_date": "2026-06-15T10:30:00.000Z",
+        "type": "CREDIT",
+        "amount": "100.00",
+        "description": "Cash deposit",
+        "running_balance": "1100.00"
+      }
+    ],
+    "pagination": {
+      "page": 1,
+      "page_size": 20,
+      "total_items": 1,
+      "total_pages": 1
+    }
+  }
+}
+```
+
+Notes:
+- `entry_date` is the accounting date from `journal_entry_lines`, not `transactions.created_at`.
+- `type` is `DEBIT` when the account was debited (left side) or `CREDIT` when credited (right side), derived from which side of the journal line is non-zero.
+- `amount` is the absolute monetary value of the journal line (decimal string).
+- `running_balance` is the cumulative balance after each item, starting from `opening_balance` and applying each item's delta in chronological order (oldest first), computed across **all** journal lines for the account in the period — regardless of `transaction_type`/`status` filters. Items on page 2 include the cumulative delta of items on page 1, so running balance never restarts from `opening_balance` mid-statement. Filters reduce the displayed items and `by_type` buckets only; they never alter the running balance value of any displayed item.
+- `summary.by_type` includes `REVERSAL` as a separate bucket when present; filters (`transaction_type`/`status`) apply to buckets and items only, not to balances.
+- Actor IDs (`initiated_by_user_id`, `processed_by_employee_id`) are included for `EMPLOYEE`/`ADMIN` only and omitted entirely for `CUSTOMER`.
+- `total_pages` is `0` when `total_items` is `0`.
+- `balance` is never exposed directly; use `summary.opening_balance`/`summary.closing_balance`.
+
+### D. Errors
+
+- 400 invalid `account_id` (non-positive, non-numeric, overflow, zero), invalid `from`/`to` (no offset, invalid format), `from > to`, invalid `transaction_type`/`status` enum, out-of-range pagination.
+- 401 missing/invalid/expired JWT or DB session (via `auth` middleware).
+- 403 `CUSTOMER` requesting another customer's account; suspended user.
+- 404 account not found.
+- 500 internal server error.
+
+### E. Business Rules
+
+- Statement figures are computed from `journal_entry_lines` linked to `bank_accounts.account_id`; debit/credit are `NUMERIC(15,2)` strings with exactly one side > 0 per line.
+- `opening_balance` = sum of all journal-line deltas (`credit - debit`) for entries strictly before `from`. When `from` is omitted, `opening_balance = "0.00"` (period starts at account inception). `closing_balance` = sum of all deltas for entries up to and including `to`. When `to` is omitted, `closing_balance` includes all entries through the latest accounting entry. `net_change` = `closing - opening`.
+- Each item's `running_balance` = `opening_balance` + cumulative sum of item deltas in chronological order (computed across all filtered rows before pagination, so page 2 running balances include page 1 deltas).
+- `from`/`to` are inclusive boundaries on `entry_date`. Both omitted: statement covers account inception through latest entry. Only `from`: opening before `from`, closing through latest entry. Only `to`: opening from inception (`0.00`), closing through inclusive `to`.
+- Filters `transaction_type` and `status` reduce both the item list and `by_type` summary buckets; opening/closing/net balances are unaffected by these filters (they reflect all journal lines in the range).
+- Reversals appear as separate statement entries (their own `transaction_id`, `transaction_type = 'REVERSAL'`, with swapped source/destination); the original transaction's lines are unchanged.
+- Authorization is enforced server-side: `CUSTOMER` can only view their own accounts (`bank_accounts.customer_id` must equal the authenticated customer's `users.user_id`); `EMPLOYEE`/`ADMIN` may view any account.
+- Actor IDs are staff-only; customer responses omit `initiated_by_user_id` and `processed_by_employee_id`.
+- Read-only: no writes, no locks, no transaction.
+
+### F. Database Impact
+
+- Reads: `journal_entry_lines` (joined to `bank_accounts` for ownership and to `transactions`/`transaction_types`/`users`/`employees` for item fields), `bank_accounts` (existence + ownership).
+- Writes: none. Transaction/locking: none (read-only).
+
+---
+
 ## C-18 POST /api/beneficiaries
 
 ### A. Endpoint Information
