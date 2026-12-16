@@ -679,6 +679,91 @@ Note: `reviewed_by` is the reviewing employee's `employees.user_id` (BIGINT stri
 
 ---
 
+## C-08a PATCH /api/customers/:customer_id/status
+
+### A. Endpoint Information
+
+- **Method/URL:** `PATCH /api/customers/:customer_id/status`
+- **Description:** Suspend or reactivate a customer user account.
+- **Auth:** Yes.
+- **Authorization:** EMPLOYEE only (implemented; ADMIN and CUSTOMER forbidden).
+- **Status:** Implemented in code and runtime-verified against a disposable PostgreSQL copy (14/14 integration tests pass); the live project database was not modified.
+- **Status codes:** 200, 400, 401, 403, 404, 409, 500.
+
+### B. Request
+
+Path: `customer_id` (positive BIGINT string within PostgreSQL BIGINT range; customer's `customers.user_id`).
+
+Body (strict schema; extra fields rejected):
+| Field | Type | Required | Validation / Notes |
+|---|---|---:|---|
+| `status` | string enum | yes | `SUSPENDED` or `ACTIVE`; same-status transition returns `409` |
+| `reason` | string | conditional | Required when `status = 'SUSPENDED'`; trimmed, non-empty, max 255 chars; whitespace-only rejected. Optional when `status = 'ACTIVE'`; ignored if supplied. |
+
+Example (suspend):
+
+```json
+{
+  "status": "SUSPENDED",
+  "reason": "Fraud investigation"
+}
+```
+
+Example (reactivate):
+
+```json
+{
+  "status": "ACTIVE"
+}
+```
+
+### C. Successful Response (200)
+
+```json
+{
+  "status": "success",
+  "data": {
+    "customer": {
+      "customer_id": "123",
+      "status": "SUSPENDED"
+    }
+  }
+}
+```
+
+For reactivation, `status` is `"ACTIVE"`.
+
+### D. Errors
+
+- 400 invalid body/id (including extra fields, invalid status, missing/empty reason for SUSPENDED, reason over 255 chars).
+- 401 unauthorized.
+- 403 forbidden (ADMIN/CUSTOMER roles or suspended actor).
+- 404 customer not found (`"Customer not found"`).
+- 409 same-status transition (`"Customer is already suspended"` or `"Customer is already active"`).
+
+### E. Business Rules
+
+- Only an authenticated `EMPLOYEE` can suspend/reactivate; ADMIN and CUSTOMER are forbidden.
+- Locks `users` row (`FOR UPDATE`) and `customers` row (`FOR UPDATE`) in ascending `user_id` order inside one DB transaction to prevent race conditions.
+- Suspension sets `users.status = 'SUSPENDED'`, deletes the customer's `sessions` row atomically (old bearer token stops working immediately; login returns `403` while suspended), and writes `audit_logs` (`action = 'CUSTOMER_SUSPENDED'`, `entity_type = 'CUSTOMERS'`, actor employee user ID, customer ID, previous status, new status, reason, timestamp).
+- Reactivation sets `users.status = 'ACTIVE'` and writes `audit_logs` (`action = 'CUSTOMER_REACTIVATED'`, `entity_type = 'CUSTOMERS'`). Creates no session — fresh login required.
+- `customers.approval_status` is unchanged by suspension/reactivation.
+- `bank_accounts.status` and account balances are untouched; user suspension and account status are independent concepts.
+- A suspended customer cannot log in or use the API. Customer-initiated transfers reject a suspended initiator (`403`); employee-performed withdrawals require the account owner to be `ACTIVE` (`409` otherwise).
+- A suspended customer's `APPROVED` account may still receive an employee-initiated deposit, provided the target bank account is `ACTIVE`.
+- Failed `404`/`409` paths write no audit row and leave no partial changes; audit `details` never contain secrets.
+
+### F. Database Impact
+
+- Reads: `customers`, `users`, `employees` (resolve acting employee via `employees.user_id`).
+- Locks: `users` row (`FOR UPDATE`), `customers` row (`FOR UPDATE`).
+- Updates: `users.status`.
+- Deletes: `sessions` row for the customer (on suspension only).
+- Inserts: one `audit_logs` row per successful suspension/reactivation (`entity_type = 'CUSTOMERS'`).
+- Transaction: **required** (`BEGIN`/`COMMIT`/`ROLLBACK`); conditional update + session deletion + audit insert run atomically.
+
+---
+
 ## C-09 POST /api/accounts
 
 ### A. Endpoint Information

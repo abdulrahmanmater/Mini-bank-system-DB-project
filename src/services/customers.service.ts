@@ -4,11 +4,15 @@ import {
   findCustomerById,
   listCustomers as findCustomers,
   reviewCustomer as reviewCustomerInRepository,
+  updateCustomerStatus as updateCustomerStatusInRepository,
   type CustomerDetails,
   type CustomerListItem,
   type CustomerReviewRecord,
 } from "../repositories/customers.repository";
-import type { ListCustomersQuery } from "../validators/customers.validator";
+import type {
+  CustomerUserStatus,
+  ListCustomersQuery,
+} from "../validators/customers.validator";
 
 export interface CustomerPagination {
   page: number;
@@ -27,6 +31,7 @@ export const listCustomers = async (
 ): Promise<CustomerListResult> => {
   const { items, totalItems } = await findCustomers({
     approvalStatus: query.approval_status ?? null,
+    status: query.status ?? null,
     limit: query.page_size,
     offset: (query.page - 1) * query.page_size,
     order: query.order,
@@ -78,4 +83,28 @@ export const reviewCustomer = async (
   }
 
   throw new ConflictError("Customer has already been reviewed");
+};
+
+export interface UpdateCustomerStatusServiceInput {
+  customerId: string;
+  actorUserId: string;
+  status: CustomerUserStatus;
+  reason?: string;
+}
+
+export const updateCustomerStatus = async (
+  input: UpdateCustomerStatusServiceInput,
+): Promise<CustomerDetails> => {
+  const customer = await updateCustomerStatusInRepository({
+    customerId: input.customerId,
+    actorUserId: input.actorUserId,
+    status: input.status,
+    reason: input.reason,
+  });
+
+  if (!customer) {
+    throw new NotFoundError("Customer not found");
+  }
+
+  return customer;
 };

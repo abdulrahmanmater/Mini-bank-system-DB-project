@@ -1,24 +1,21 @@
 $kind: http-request
-name: 'Login - Customer'
-description: 'Authenticates a CUSTOMER user (credentials from environment variables `customer_email` / `customer_password`). On success the JWT in `data.access_token` is stored in `customer_token`. Creating a new session replaces the user''s previous one. Public endpoint.'
+description: Authenticates a CUSTOMER user (credentials from environment variables `customer_email` / `customer_password`). On success the JWT in `data.access_token` is stored in `customer_token`. Creating a new session replaces the user's previous one. Public endpoint.
 method: POST
-url: '{{base_url}}/auth/login'
+url: "{{base_url}}/auth/login"
 order: 2000
 headers:
-  - key: 'Content-Type'
-    value: 'application/json'
+  Content-Type: application/json
 body:
   type: json
   content: |-
     {
-      "email": "{{customer_email}}",
-      "password": "{{customer_password}}"
+      "email": "sara.ahmed@example.com",
+      "password": "ChangeMe123!"
     }
 auth:
   type: noauth
 scripts:
   - type: afterResponse
-    language: text/javascript
     code: |-
       pm.test("Status code is 200", () => pm.response.to.have.status(200));
       pm.test("Response is JSON with success envelope", () => {
@@ -41,3 +38,4 @@ scripts:
       }
       }
       pm.test("JWT saved to customer_token", () => pm.expect(pm.environment.get("customer_token")).to.be.a("string").and.not.empty);
+    language: text/javascript

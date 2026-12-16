@@ -4,6 +4,7 @@ import {
   getCustomerHandler,
   listCustomersHandler,
   reviewCustomerHandler,
+  updateCustomerStatusHandler,
 } from "../controllers/customers.controller";
 import { UserRole } from "../constants/status";
 import { auth } from "../middlewares/auth.middleware";
@@ -13,6 +14,7 @@ import {
   getCustomerSchema,
   listCustomersSchema,
   reviewCustomerSchema,
+  updateCustomerStatusSchema,
 } from "../validators/customers.validator";
 
 const router = Router();
@@ -39,6 +41,14 @@ router.patch(
   authorize(UserRole.EMPLOYEE),
   validate(reviewCustomerSchema),
   reviewCustomerHandler,
+);
+
+router.patch(
+  "/:customer_id/status",
+  auth,
+  authorize(UserRole.EMPLOYEE),
+  validate(updateCustomerStatusSchema),
+  updateCustomerStatusHandler,
 );
 
 export default router;

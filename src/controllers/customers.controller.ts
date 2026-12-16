@@ -4,12 +4,15 @@ import {
   getCustomerById,
   listCustomers,
   reviewCustomer,
+  updateCustomerStatus,
 } from "../services/customers.service";
 import type {
   GetCustomerParams,
   ListCustomersQuery,
   ReviewCustomerBody,
   ReviewCustomerParams,
+  UpdateCustomerStatusBody,
+  UpdateCustomerStatusParams,
 } from "../validators/customers.validator";
 
 export const listCustomersHandler = async (
@@ -55,6 +58,30 @@ export const reviewCustomerHandler = async (
     customerId: params.customer_id,
     employeeUserId: req.user!.id,
     approvalStatus: body.approval_status,
+  });
+
+  res.status(200).json({
+    status: "success",
+    data: {
+      customer,
+    },
+  });
+};
+
+export const updateCustomerStatusHandler = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  const { params, body } = req.validated as {
+    params: UpdateCustomerStatusParams;
+    body: UpdateCustomerStatusBody;
+  };
+
+  const customer = await updateCustomerStatus({
+    customerId: params.customer_id,
+    actorUserId: req.user!.id,
+    status: body.status,
+    reason: body.reason,
   });
 
   res.status(200).json({

@@ -1,9 +1,17 @@
+import type { PoolClient } from "pg";
+
 import pool from "../config/database";
 import type { UserRole } from "../constants/status";
-import type { CustomerApprovalStatus } from "../validators/customers.validator";
+import { ConflictError } from "../errors/conflict-error";
+import { ForbiddenError } from "../errors/forbidden-error";
+import type {
+  CustomerApprovalStatus,
+  CustomerUserStatus,
+} from "../validators/customers.validator";
 
 export interface ListCustomersInput {
   approvalStatus: CustomerApprovalStatus | null;
+  status: CustomerUserStatus | null;
   limit: number;
   offset: number;
   order: "asc" | "desc";
@@ -14,6 +22,7 @@ export interface CustomerListItem {
   full_name: string;
   email: string;
   phone: string;
+  status: CustomerUserStatus;
   national_id: string;
   date_of_birth: string;
   address: string;
@@ -25,7 +34,6 @@ export interface CustomerListItem {
 
 export interface CustomerDetails extends CustomerListItem {
   role: UserRole;
-  status: "ACTIVE" | "SUSPENDED";
 }
 
 export interface ReviewCustomerInput {
@@ -41,9 +49,58 @@ export interface CustomerReviewRecord {
   reviewed_at: Date;
 }
 
+export interface UpdateCustomerStatusInput {
+  customerId: string;
+  actorUserId: string;
+  status: CustomerUserStatus;
+  reason?: string;
+}
+
 interface CustomerCountRow {
   total_items: number;
 }
+
+const CUSTOMER_DETAILS_SELECT = `
+  SELECT
+    c.user_id::text AS customer_id,
+    u.full_name,
+    u.email,
+    u.phone,
+    u.role,
+    u.status,
+    c.national_id,
+    to_char(c.date_of_birth, 'YYYY-MM-DD') AS date_of_birth,
+    c.address,
+    c.approval_status,
+    c.reviewed_by::text AS reviewed_by,
+    c.reviewed_at,
+    u.created_at
+  FROM customers AS c
+  INNER JOIN users AS u ON u.user_id = c.user_id
+`;
+
+const findActorEmployeeId = async (
+  client: PoolClient,
+  actorUserId: string,
+): Promise<string> => {
+  const result = await client.query<{ employee_id: string }>(
+    `
+      SELECT user_id::text AS employee_id
+      FROM employees
+      WHERE user_id = $1::bigint
+      LIMIT 1
+    `,
+    [actorUserId],
+  );
+
+  const actor = result.rows[0];
+
+  if (!actor) {
+    throw new ForbiddenError("Employee profile not found");
+  }
+
+  return actor.employee_id;
+};
 
 export const listCustomers = async (
   input: ListCustomersInput,
@@ -57,8 +114,12 @@ export const listCustomers = async (
         $1::customer_approval_status IS NULL
         OR c.approval_status = $1::customer_approval_status
       )
+      AND (
+        $2::user_status IS NULL
+        OR u.status = $2::user_status
+      )
     `,
-    [input.approvalStatus],
+    [input.approvalStatus, input.status],
   );
 
   const itemsResult = await pool.query<CustomerListItem>(
@@ -68,6 +129,7 @@ export const listCustomers = async (
         u.full_name,
         u.email,
         u.phone,
+        u.status,
         c.national_id,
         to_char(c.date_of_birth, 'YYYY-MM-DD') AS date_of_birth,
         c.address,
@@ -81,14 +143,24 @@ export const listCustomers = async (
         $1::customer_approval_status IS NULL
         OR c.approval_status = $1::customer_approval_status
       )
+      AND (
+        $2::user_status IS NULL
+        OR u.status = $2::user_status
+      )
       ORDER BY
-        CASE WHEN $4 = 'asc' THEN u.created_at END ASC,
-        CASE WHEN $4 = 'asc' THEN c.user_id END ASC,
-        CASE WHEN $4 = 'desc' THEN u.created_at END DESC,
-        CASE WHEN $4 = 'desc' THEN c.user_id END DESC
-      LIMIT $2 OFFSET $3
+        CASE WHEN $5 = 'asc' THEN u.created_at END ASC,
+        CASE WHEN $5 = 'asc' THEN c.user_id END ASC,
+        CASE WHEN $5 = 'desc' THEN u.created_at END DESC,
+        CASE WHEN $5 = 'desc' THEN c.user_id END DESC
+      LIMIT $3 OFFSET $4
     `,
-    [input.approvalStatus, input.limit, input.offset, input.order],
+    [
+      input.approvalStatus,
+      input.status,
+      input.limit,
+      input.offset,
+      input.order,
+    ],
   );
 
   return {
@@ -102,22 +174,7 @@ export const findCustomerById = async (
 ): Promise<CustomerDetails | null> => {
   const result = await pool.query<CustomerDetails>(
     `
-      SELECT
-        c.user_id::text AS customer_id,
-        u.full_name,
-        u.email,
-        u.phone,
-        u.role,
-        u.status,
-        c.national_id,
-        to_char(c.date_of_birth, 'YYYY-MM-DD') AS date_of_birth,
-        c.address,
-        c.approval_status,
-        c.reviewed_by::text AS reviewed_by,
-        c.reviewed_at,
-        u.created_at
-      FROM customers AS c
-      INNER JOIN users AS u ON u.user_id = c.user_id
+      ${CUSTOMER_DETAILS_SELECT}
       WHERE c.user_id = $1::bigint
       LIMIT 1
     `,
@@ -197,6 +254,132 @@ export const reviewCustomer = async (
     await client.query("COMMIT");
 
     return reviewedCustomer;
+  } catch (error) {
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      // Preserve the original transaction error.
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
+};
+
+export const updateCustomerStatus = async (
+  input: UpdateCustomerStatusInput,
+): Promise<CustomerDetails | null> => {
+  const client = await pool.connect();
+
+  try {
+    await client.query("BEGIN");
+
+    const actorEmployeeId = await findActorEmployeeId(client, input.actorUserId);
+
+    const targetResult = await client.query<{
+      customer_id: string;
+      status: CustomerUserStatus;
+    }>(
+      `
+        SELECT
+          u.user_id::text AS customer_id,
+          u.status
+        FROM users AS u
+        INNER JOIN customers AS c ON c.user_id = u.user_id
+        WHERE u.user_id = $1::bigint
+        FOR UPDATE OF u
+        LIMIT 1
+      `,
+      [input.customerId],
+    );
+
+    const target = targetResult.rows[0];
+
+    if (!target) {
+      await client.query("ROLLBACK");
+      return null;
+    }
+
+    if (target.status === input.status) {
+      throw new ConflictError(
+        `Customer status is already ${input.status}`,
+      );
+    }
+
+    const previousStatus = target.status;
+
+    const updatedResult = await client.query<{
+      status: CustomerUserStatus;
+      updated_at: Date;
+    }>(
+      `
+        UPDATE users
+        SET status = $1::user_status, updated_at = CURRENT_TIMESTAMP
+        WHERE user_id = $2::bigint
+        RETURNING status, updated_at
+      `,
+      [input.status, input.customerId],
+    );
+
+    if (input.status === "SUSPENDED") {
+      await client.query(
+        `
+          DELETE FROM sessions
+          WHERE user_id = $1::bigint
+        `,
+        [input.customerId],
+      );
+    }
+
+    const updatedRow = updatedResult.rows[0];
+    const action =
+      input.status === "SUSPENDED"
+        ? "CUSTOMER_SUSPENDED"
+        : "CUSTOMER_REACTIVATED";
+
+    const details: Record<string, unknown> = {
+      customer_id: target.customer_id,
+      previous_status: previousStatus,
+      new_status: updatedRow.status,
+      updated_by_employee_id: actorEmployeeId,
+      updated_at: updatedRow.updated_at,
+    };
+
+    if (input.reason !== undefined) {
+      details.reason = input.reason;
+    }
+
+    await client.query(
+      `
+        INSERT INTO audit_logs (
+          user_id,
+          action,
+          entity_type,
+          entity_id,
+          details
+        )
+        VALUES ($1::bigint, $2, 'CUSTOMERS', $3::bigint, $4::jsonb)
+      `,
+      [
+        input.actorUserId,
+        action,
+        input.customerId,
+        JSON.stringify(details),
+      ],
+    );
+
+    const customerResult = await client.query<CustomerDetails>(
+      `
+        ${CUSTOMER_DETAILS_SELECT}
+        WHERE c.user_id = $1::bigint
+        LIMIT 1
+      `,
+      [input.customerId],
+    );
+
+    await client.query("COMMIT");
+
+    return customerResult.rows[0] ?? null;
   } catch (error) {
     try {
       await client.query("ROLLBACK");
