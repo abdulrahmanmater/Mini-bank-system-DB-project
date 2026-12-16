@@ -18,6 +18,7 @@ import type {
   ReverseTransactionBody,
   ReverseTransactionParams,
 } from "../validators/transactions.validator";
+import { getRequestIp } from "../utils/request-ip";
 
 export const createDepositHandler = async (
   req: Request,
@@ -27,6 +28,7 @@ export const createDepositHandler = async (
   const idempotencyKey = assertValidIdempotencyKey(
     req.headers["idempotency-key"],
   );
+  const ipAddress = getRequestIp(req);
 
   const { transaction, replayed } = await createDeposit({
     destinationAccountId: body.destination_account_id,
@@ -34,6 +36,7 @@ export const createDepositHandler = async (
     description: body.description,
     idempotencyKey,
     employeeUserId: req.user!.id,
+    ipAddress,
   });
 
   res.status(replayed ? 200 : 201).json({
@@ -52,6 +55,7 @@ export const createWithdrawalHandler = async (
   const idempotencyKey = assertValidIdempotencyKey(
     req.headers["idempotency-key"],
   );
+  const ipAddress = getRequestIp(req);
 
   const { transaction, replayed } = await createWithdrawal({
     sourceAccountId: body.source_account_id,
@@ -59,6 +63,7 @@ export const createWithdrawalHandler = async (
     description: body.description,
     idempotencyKey,
     employeeUserId: req.user!.id,
+    ipAddress,
   });
 
   res.status(replayed ? 200 : 201).json({
@@ -77,6 +82,7 @@ export const createTransferHandler = async (
   const idempotencyKey = assertValidIdempotencyKey(
     req.headers["idempotency-key"],
   );
+  const ipAddress = getRequestIp(req);
 
   const { transaction, replayed } = await createTransfer({
     sourceAccountId: body.source_account_id,
@@ -86,6 +92,7 @@ export const createTransferHandler = async (
     description: body.description,
     idempotencyKey,
     customerUserId: req.user!.id,
+    ipAddress,
   });
 
   res.status(replayed ? 200 : 201).json({
@@ -107,12 +114,14 @@ export const reverseTransactionHandler = async (
   const idempotencyKey = assertValidIdempotencyKey(
     req.headers["idempotency-key"],
   );
+  const ipAddress = getRequestIp(req);
 
   const { transaction, replayed } = await createReversal({
     originalTransactionId: params.transaction_id,
     reason: body.reason,
     idempotencyKey,
     employeeUserId: req.user!.id,
+    ipAddress,
   });
 
   res.status(replayed ? 200 : 201).json({

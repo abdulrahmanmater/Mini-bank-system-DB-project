@@ -1,6 +1,6 @@
 $kind: http-request
 name: 'Withdrawal'
-description: 'Role: EMPLOYEE only. Requires Idempotency-Key (UUID). Saves `transaction_id`.'
+description: 'Role: EMPLOYEE only. Requires Idempotency-Key (UUID). Saves `transaction_id`. Reusing the same Idempotency-Key with a different payload returns 409.'
 method: POST
 url: '{{base_url}}/transactions/withdrawals'
 order: 2000

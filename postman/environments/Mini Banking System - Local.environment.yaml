@@ -22,11 +22,15 @@ values:
     value: ''
   - key: customer_id
     value: ''
+  - key: employee_id
+    value: ''
   - key: account_id
     value: ''
   - key: account_type_id
     value: ''
   - key: destination_account_id
+    value: ''
+  - key: beneficiary_account_id
     value: ''
   - key: beneficiary_id
     value: ''

@@ -1,6 +1,6 @@
 $kind: http-request
 name: 'Reverse Transaction'
-description: 'Role: EMPLOYEE only. Reverses the transaction in `transaction_id`. Requires Idempotency-Key (UUID) and a `reason` (1-255 chars). Saves the new reversal transaction''s id to `reversal_transaction_id` (does not overwrite `transaction_id`).'
+description: 'Role: EMPLOYEE only. Reverses the transaction in `transaction_id`. Requires Idempotency-Key (UUID) and a `reason` (1-255 chars). Saves the new reversal transaction''s id to `reversal_transaction_id` (does not overwrite `transaction_id`). Reusing the same Idempotency-Key with a different payload returns 409.'
 method: POST
 url: '{{base_url}}/transactions/{{transaction_id}}/reversal'
 order: 6000

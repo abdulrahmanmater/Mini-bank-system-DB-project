@@ -1,0 +1,4 @@
+$kind: collection
+name: 'Beneficiaries'
+description: 'Customer-only saved beneficiary management (CUSTOMER role; EMPLOYEE/ADMIN forbidden). Requires `customer_token` and a separate ACTIVE target account in `beneficiary_account_id`.'
+order: 6000

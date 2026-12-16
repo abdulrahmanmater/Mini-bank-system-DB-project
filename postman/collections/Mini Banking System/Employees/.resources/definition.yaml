@@ -1,0 +1,4 @@
+$kind: collection
+name: 'Employees'
+description: 'Employee and admin account management (C-23..C-27). Administrative actions use `admin_token`; details/updates also allow an EMPLOYEE to access only their own record. Suspension deletes the target''s session.'
+order: 7000

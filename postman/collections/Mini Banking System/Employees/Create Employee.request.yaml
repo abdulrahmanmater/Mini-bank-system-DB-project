@@ -1,0 +1,48 @@
+$kind: http-request
+name: 'Create Employee'
+description: 'Role: ADMIN only. Strict body creates an EMPLOYEE or ADMIN atomically in `users` + `employees` (status forced ACTIVE, no session created). Required fields: `full_name`, `email`, `password` (8+ chars, max 72 UTF-8 bytes), `phone`, `role` (EMPLOYEE | ADMIN), `employee_number`, `job_title`, `hire_date` (valid YYYY-MM-DD). Email, phone, and employee_number must be unique - edit the sample values before re-running. Saves `data.employee.employee_id` (same as `users.user_id`) to `employee_id`.'
+method: POST
+url: '{{base_url}}/employees'
+order: 1000
+headers:
+  - key: 'Content-Type'
+    value: 'application/json'
+body:
+  type: json
+  content: |-
+    {
+      "full_name": "Omar Hassan",
+      "email": "omar.hassan@example.com",
+      "password": "ChangeMe123!",
+      "phone": "0500000100",
+      "role": "EMPLOYEE",
+      "employee_number": "EMP-1001",
+      "job_title": "Teller",
+      "hire_date": "2026-01-15"
+    }
+auth:
+  type: bearer
+  credentials:
+    - key: token
+      value: '{{admin_token}}'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Status code is 201", () => pm.response.to.have.status(201));
+      pm.test("Response is JSON with success envelope", () => {
+      const json = pm.response.json();
+      pm.expect(json).to.have.property("status", "success");
+      pm.expect(json).to.have.property("data");
+      });
+
+      pm.test("Employee returned with expected fields", () => {
+      const employee = pm.response.json().data.employee;
+      ["employee_id", "full_name", "email", "phone", "role", "status", "employee_number", "job_title", "hire_date", "created_at"].forEach((key) => pm.expect(employee).to.have.property(key));
+      pm.expect(["EMPLOYEE", "ADMIN"]).to.include(employee.role);
+      pm.expect(employee.status).to.eql("ACTIVE");
+      pm.expect(employee).to.not.have.property("password_hash");
+      });
+      if (pm.response.code === 201) {
+      pm.environment.set("employee_id", pm.response.json().data.employee.employee_id);
+      }

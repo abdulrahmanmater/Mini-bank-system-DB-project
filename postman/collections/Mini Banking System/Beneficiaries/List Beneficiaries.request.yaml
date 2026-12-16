@@ -1,0 +1,38 @@
+$kind: http-request
+name: 'List Beneficiaries'
+description: 'Role: CUSTOMER only. Lists only the authenticated customer''s own beneficiaries, sorted by `created_at`. Optional pagination (`page`, `page_size`) and `order` (`asc` | `desc`). Returns `data.items` and `pagination`. EMPLOYEE/ADMIN receive 403.'
+method: GET
+url: '{{base_url}}/beneficiaries?page=1&page_size=20&order=desc'
+order: 2000
+queryParams:
+  - key: 'page'
+    value: '1'
+    description: 'Page number (min 1, default 1)'
+  - key: 'page_size'
+    value: '20'
+    description: 'Items per page (1-100, default 20)'
+  - key: 'order'
+    value: 'desc'
+    description: 'asc | desc (default desc)'
+auth:
+  type: bearer
+  credentials:
+    - key: token
+      value: '{{customer_token}}'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Status code is 200", () => pm.response.to.have.status(200));
+      pm.test("Response is JSON with success envelope", () => {
+      const json = pm.response.json();
+      pm.expect(json).to.have.property("status", "success");
+      pm.expect(json).to.have.property("data");
+      });
+
+      pm.test("Beneficiary list and pagination returned", () => {
+      const data = pm.response.json().data;
+      pm.expect(data).to.have.property("items").that.is.an("array");
+      pm.expect(data).to.have.property("pagination");
+      ["page", "page_size", "total_items", "total_pages"].forEach((key) => pm.expect(data.pagination).to.have.property(key));
+      });

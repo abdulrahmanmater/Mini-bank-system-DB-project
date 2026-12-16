@@ -1,6 +1,6 @@
 $kind: http-request
 name: 'Logout'
-description: 'Deletes the caller''s session (idempotent for a valid JWT with no session). Returns 401 for an invalid/expired JWT. Uses `customer_token`; replace the variable to log out another role.'
+description: 'Deletes the caller''s session (idempotent for a valid JWT with no session). Returns 401 for an invalid/expired JWT. Uses `customer_token`; replace the variable to log out another role. Placed last in the collection so earlier authenticated requests retain their sessions.'
 method: POST
 url: '{{base_url}}/auth/logout'
 order: 6000

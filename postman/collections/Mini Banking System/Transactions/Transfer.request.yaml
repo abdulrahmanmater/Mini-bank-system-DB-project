@@ -1,6 +1,6 @@
 $kind: http-request
 name: 'Transfer'
-description: 'Role: CUSTOMER only (source account must belong to the caller). Requires Idempotency-Key (UUID). amount_mode: RECIPIENT_AMOUNT | TOTAL_DEBIT. Source and destination must differ. Set `destination_account_id` in the environment. Saves `transaction_id`.'
+description: 'Role: CUSTOMER only (source account must belong to the caller). Requires Idempotency-Key (UUID). amount_mode: RECIPIENT_AMOUNT | TOTAL_DEBIT. Source and destination must differ. Set `destination_account_id` in the environment. Saves `transaction_id`. Reusing the same Idempotency-Key with a different payload returns 409.'
 method: POST
 url: '{{base_url}}/transactions/transfers'
 order: 3000

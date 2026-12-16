@@ -1,0 +1,49 @@
+$kind: http-request
+name: 'List Employees'
+description: 'Role: ADMIN only. Paginated employee list sorted by `created_at` then `user_id`. Optional filters `role` (EMPLOYEE | ADMIN) and `status` (ACTIVE | SUSPENDED) can be enabled in the Params tab; `page`/`page_size`/`order` are validated. Returns `data.items` (never `password_hash`) and `pagination`.'
+method: GET
+url: '{{base_url}}/employees?page=1&page_size=20&order=desc'
+order: 2000
+queryParams:
+  - key: 'role'
+    value: 'EMPLOYEE'
+    description: 'Filter by role: EMPLOYEE | ADMIN (optional)'
+    disabled: true
+  - key: 'status'
+    value: 'ACTIVE'
+    description: 'Filter by status: ACTIVE | SUSPENDED (optional)'
+    disabled: true
+  - key: 'page'
+    value: '1'
+    description: 'Page number (min 1, default 1)'
+  - key: 'page_size'
+    value: '20'
+    description: 'Items per page (1-100, default 20)'
+  - key: 'order'
+    value: 'desc'
+    description: 'asc | desc (default desc)'
+auth:
+  type: bearer
+  credentials:
+    - key: token
+      value: '{{admin_token}}'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Status code is 200", () => pm.response.to.have.status(200));
+      pm.test("Response is JSON with success envelope", () => {
+      const json = pm.response.json();
+      pm.expect(json).to.have.property("status", "success");
+      pm.expect(json).to.have.property("data");
+      });
+
+      pm.test("Employee list and pagination returned", () => {
+      const data = pm.response.json().data;
+      pm.expect(data).to.have.property("items").that.is.an("array");
+      pm.expect(data).to.have.property("pagination");
+      ["page", "page_size", "total_items", "total_pages"].forEach((key) => pm.expect(data.pagination).to.have.property(key));
+      if (data.items.length > 0) {
+      pm.expect(data.items[0]).to.not.have.property("password_hash");
+      }
+      });

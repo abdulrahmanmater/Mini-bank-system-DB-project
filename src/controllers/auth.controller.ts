@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 
 import { getCurrentUser, login, logout, registerCustomer } from "../services/auth.service";
 import { UnauthorizedError } from "../errors/unauthorized-error";
+import { getRequestIp } from "../utils/request-ip";
 import type {
   LoginInput,
   RegisterCustomerInput,
@@ -28,8 +29,9 @@ export const loginHandler = async (
   res: Response,
 ): Promise<void> => {
   const { body } = req.validated as { body: LoginInput };
+  const ipAddress = getRequestIp(req);
 
-  const result = await login(body);
+  const result = await login(body, ipAddress);
 
   res.status(200).json({
     status: "success",

@@ -1,6 +1,6 @@
 $kind: http-request
 name: 'Update Account Status'
-description: 'Role: EMPLOYEE only. Body `status`: ACTIVE | FROZEN | CLOSED. Audited.'
+description: 'Role: EMPLOYEE only. Body `status`: ACTIVE | FROZEN | CLOSED. Audited. Placed after transaction workflows because the default body freezes the active test account.'
 method: PATCH
 url: '{{base_url}}/accounts/{{account_id}}/status'
 order: 4000

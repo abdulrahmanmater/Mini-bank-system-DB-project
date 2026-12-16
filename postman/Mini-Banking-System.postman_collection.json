@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "1837383d-dae4-4528-9878-229a911720ad",
     "name": "Mini Banking System",
-    "description": "Postman collection for the implemented Mini Banking System API (Express 5 + PostgreSQL). See README.md for setup. Beneficiary endpoints are not implemented in the backend and therefore not included.",
+    "description": "Postman collection for the implemented Mini Banking System API (Express 5 + PostgreSQL). See README.md for setup, role tokens, ID automation, and idempotency guidance. Includes health, authentication, customers, bank accounts, transactions, beneficiaries and employees/administrators.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "item": [
@@ -17,12 +17,8 @@
             "header": [],
             "url": {
               "raw": "{{base_url}}/health",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "health"
-              ]
+              "host": ["{{base_url}}"],
+              "path": ["health"]
             },
             "description": "Public. Returns `{ success: true, message: \"OK\" }` (health shape, not the standard envelope).",
             "auth": {
@@ -47,7 +43,7 @@
     },
     {
       "name": "Authentication",
-      "description": "Registration, role-specific login, current user and logout. JWTs are stored automatically in environment variables.",
+      "description": "Registration, role-specific login, and current user. JWTs are stored automatically in environment variables.",
       "item": [
         {
           "name": "Customer Registration",
@@ -61,14 +57,8 @@
             ],
             "url": {
               "raw": "{{base_url}}/auth/register/customer",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "auth",
-                "register",
-                "customer"
-              ]
+              "host": ["{{base_url}}"],
+              "path": ["auth", "register", "customer"]
             },
             "description": "Public. Creates a user and customer atomically (approval_status starts as PENDING; an employee must approve before the customer can be used). No session/JWT is returned. Password: 8+ characters, max 72 bytes. date_of_birth: YYYY-MM-DD. Saves `data.user.id` to `customer_id`. Email, phone and national_id must be unique - edit them before re-running.",
             "body": {
@@ -124,13 +114,8 @@
             ],
             "url": {
               "raw": "{{base_url}}/auth/login",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "auth",
-                "login"
-              ]
+              "host": ["{{base_url}}"],
+              "path": ["auth", "login"]
             },
             "description": "Authenticates a CUSTOMER user (credentials from environment variables `customer_email` / `customer_password`). On success the JWT in `data.access_token` is stored in `customer_token`. Creating a new session replaces the user's previous one. Public endpoint.",
             "body": {
@@ -191,13 +176,8 @@
             ],
             "url": {
               "raw": "{{base_url}}/auth/login",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "auth",
-                "login"
-              ]
+              "host": ["{{base_url}}"],
+              "path": ["auth", "login"]
             },
             "description": "Authenticates a EMPLOYEE user (credentials from environment variables `employee_email` / `employee_password`). On success the JWT in `data.access_token` is stored in `employee_token`. Creating a new session replaces the user's previous one. Public endpoint.",
             "body": {
@@ -258,13 +238,8 @@
             ],
             "url": {
               "raw": "{{base_url}}/auth/login",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "auth",
-                "login"
-              ]
+              "host": ["{{base_url}}"],
+              "path": ["auth", "login"]
             },
             "description": "Authenticates a ADMIN user (credentials from environment variables `admin_email` / `admin_password`). On success the JWT in `data.access_token` is stored in `admin_token`. Creating a new session replaces the user's previous one. Public endpoint.",
             "body": {
@@ -320,13 +295,8 @@
             "header": [],
             "url": {
               "raw": "{{base_url}}/auth/me",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "auth",
-                "me"
-              ]
+              "host": ["{{base_url}}"],
+              "path": ["auth", "me"]
             },
             "description": "Returns the profile of the authenticated user (user_id, full_name, email, role, status, customer-only approval_status). Uses `customer_token`; replace the variable with `employee_token` or `admin_token` to check other roles.",
             "auth": {
@@ -362,53 +332,6 @@
               }
             }
           ]
-        },
-        {
-          "name": "Logout",
-          "request": {
-            "method": "POST",
-            "header": [],
-            "url": {
-              "raw": "{{base_url}}/auth/logout",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "auth",
-                "logout"
-              ]
-            },
-            "description": "Deletes the caller's session (idempotent for a valid JWT with no session). Returns 401 for an invalid/expired JWT. Uses `customer_token`; replace the variable to log out another role.",
-            "auth": {
-              "type": "bearer",
-              "bearer": [
-                {
-                  "key": "token",
-                  "value": "{{customer_token}}",
-                  "type": "string"
-                }
-              ]
-            }
-          },
-          "response": [],
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"Status code is 200\", () => pm.response.to.have.status(200));",
-                  "pm.test(\"Response is JSON with success envelope\", () => {",
-                  "const json = pm.response.json();",
-                  "pm.expect(json).to.have.property(\"status\", \"success\");",
-                  "pm.expect(json).to.have.property(\"data\");",
-                  "});",
-                  "",
-                  "pm.test(\"Logout message returned\", () => pm.expect(pm.response.json().data).to.have.property(\"message\"));"
-                ]
-              }
-            }
-          ]
         }
       ]
     },
@@ -423,12 +346,8 @@
             "header": [],
             "url": {
               "raw": "{{base_url}}/customers?approval_status=PENDING&page=1&page_size=20&order=desc",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "customers"
-              ],
+              "host": ["{{base_url}}"],
+              "path": ["customers"],
               "query": [
                 {
                   "key": "approval_status",
@@ -490,13 +409,8 @@
             "header": [],
             "url": {
               "raw": "{{base_url}}/customers/{{customer_id}}",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "customers",
-                "{{customer_id}}"
-              ],
+              "host": ["{{base_url}}"],
+              "path": ["customers", "{{customer_id}}"],
               "variable": [
                 {
                   "key": "customer_id",
@@ -546,14 +460,8 @@
             ],
             "url": {
               "raw": "{{base_url}}/customers/{{customer_id}}/approval",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "customers",
-                "{{customer_id}}",
-                "approval"
-              ]
+              "host": ["{{base_url}}"],
+              "path": ["customers", "{{customer_id}}", "approval"]
             },
             "description": "Role: EMPLOYEE only. Body `approval_status` must be APPROVED or REJECTED (no other fields allowed). Audited.",
             "body": {
@@ -598,7 +506,7 @@
     },
     {
       "name": "Bank Accounts",
-      "description": "Account opening and management. Customers only see their own accounts.",
+      "description": "Account opening and read operations. Customers only see their own accounts.",
       "item": [
         {
           "name": "Open Account",
@@ -612,12 +520,8 @@
             ],
             "url": {
               "raw": "{{base_url}}/accounts",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "accounts"
-              ]
+              "host": ["{{base_url}}"],
+              "path": ["accounts"]
             },
             "description": "Role: EMPLOYEE only. Body: customer_id and account_type_id (positive integer strings, no extra fields). The customer should be APPROVED. Set `account_type_id` in the environment to an existing account type from your database. Saves `data.account.account_id` to `account_id`.",
             "body": {
@@ -670,12 +574,8 @@
             "header": [],
             "url": {
               "raw": "{{base_url}}/accounts?page=1&page_size=20&order=desc",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "accounts"
-              ],
+              "host": ["{{base_url}}"],
+              "path": ["accounts"],
               "query": [
                 {
                   "key": "customer_id",
@@ -743,77 +643,10 @@
             "header": [],
             "url": {
               "raw": "{{base_url}}/accounts/{{account_id}}",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "accounts",
-                "{{account_id}}"
-              ]
+              "host": ["{{base_url}}"],
+              "path": ["accounts", "{{account_id}}"]
             },
             "description": "Roles: CUSTOMER (own), EMPLOYEE, ADMIN. Requires `account_id`.",
-            "auth": {
-              "type": "bearer",
-              "bearer": [
-                {
-                  "key": "token",
-                  "value": "{{employee_token}}",
-                  "type": "string"
-                }
-              ]
-            }
-          },
-          "response": [],
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"Status code is 200\", () => pm.response.to.have.status(200));",
-                  "pm.test(\"Response is JSON with success envelope\", () => {",
-                  "const json = pm.response.json();",
-                  "pm.expect(json).to.have.property(\"status\", \"success\");",
-                  "pm.expect(json).to.have.property(\"data\");",
-                  "});",
-                  "",
-                  "pm.test(\"Account returned\", () => pm.expect(pm.response.json().data.account).to.have.property(\"account_id\"));"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Update Account Status",
-          "request": {
-            "method": "PATCH",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": {
-              "raw": "{{base_url}}/accounts/{{account_id}}/status",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "accounts",
-                "{{account_id}}",
-                "status"
-              ]
-            },
-            "description": "Role: EMPLOYEE only. Body `status`: ACTIVE | FROZEN | CLOSED. Audited.",
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"status\": \"FROZEN\"\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            },
             "auth": {
               "type": "bearer",
               "bearer": [
@@ -868,15 +701,10 @@
             ],
             "url": {
               "raw": "{{base_url}}/transactions/deposits",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "transactions",
-                "deposits"
-              ]
+              "host": ["{{base_url}}"],
+              "path": ["transactions", "deposits"]
             },
-            "description": "Role: EMPLOYEE only. Requires Idempotency-Key (UUID). Returns 201 on first execution, 200 on replay of the same key with the same payload. Saves `transaction_id`.",
+            "description": "Role: EMPLOYEE only. Requires Idempotency-Key (UUID). Returns 201 on first execution, 200 on replay of the same key with the same payload. Saves `transaction_id`. Reusing the same Idempotency-Key with a different payload returns 409.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"destination_account_id\": \"{{account_id}}\",\n  \"amount\": \"100.00\",\n  \"description\": \"Cash deposit\"\n}",
@@ -956,15 +784,10 @@
             ],
             "url": {
               "raw": "{{base_url}}/transactions/withdrawals",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "transactions",
-                "withdrawals"
-              ]
+              "host": ["{{base_url}}"],
+              "path": ["transactions", "withdrawals"]
             },
-            "description": "Role: EMPLOYEE only. Requires Idempotency-Key (UUID). Saves `transaction_id`.",
+            "description": "Role: EMPLOYEE only. Requires Idempotency-Key (UUID). Saves `transaction_id`. Reusing the same Idempotency-Key with a different payload returns 409.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"source_account_id\": \"{{account_id}}\",\n  \"amount\": \"25.00\",\n  \"description\": \"Cash withdrawal\"\n}",
@@ -1044,15 +867,10 @@
             ],
             "url": {
               "raw": "{{base_url}}/transactions/transfers",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "transactions",
-                "transfers"
-              ]
+              "host": ["{{base_url}}"],
+              "path": ["transactions", "transfers"]
             },
-            "description": "Role: CUSTOMER only (source account must belong to the caller). Requires Idempotency-Key (UUID). amount_mode: RECIPIENT_AMOUNT | TOTAL_DEBIT. Source and destination must differ. Set `destination_account_id` in the environment. Saves `transaction_id`.",
+            "description": "Role: CUSTOMER only (source account must belong to the caller). Requires Idempotency-Key (UUID). amount_mode: RECIPIENT_AMOUNT | TOTAL_DEBIT. Source and destination must differ. Set `destination_account_id` in the environment. Saves `transaction_id`. Reusing the same Idempotency-Key with a different payload returns 409.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"source_account_id\": \"{{account_id}}\",\n  \"destination_account_id\": \"{{destination_account_id}}\",\n  \"amount\": \"10.00\",\n  \"amount_mode\": \"RECIPIENT_AMOUNT\",\n  \"description\": \"Transfer\"\n}",
@@ -1122,12 +940,8 @@
             "header": [],
             "url": {
               "raw": "{{base_url}}/transactions?page=1&page_size=20&order=desc",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "transactions"
-              ],
+              "host": ["{{base_url}}"],
+              "path": ["transactions"],
               "query": [
                 {
                   "key": "account_id",
@@ -1213,13 +1027,8 @@
             "header": [],
             "url": {
               "raw": "{{base_url}}/transactions/{{transaction_id}}",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "transactions",
-                "{{transaction_id}}"
-              ]
+              "host": ["{{base_url}}"],
+              "path": ["transactions", "{{transaction_id}}"]
             },
             "description": "Roles: CUSTOMER (own), EMPLOYEE, ADMIN. Requires `transaction_id`.",
             "auth": {
@@ -1270,16 +1079,10 @@
             ],
             "url": {
               "raw": "{{base_url}}/transactions/{{transaction_id}}/reversal",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "transactions",
-                "{{transaction_id}}",
-                "reversal"
-              ]
+              "host": ["{{base_url}}"],
+              "path": ["transactions", "{{transaction_id}}", "reversal"]
             },
-            "description": "Role: EMPLOYEE only. Reverses the transaction in `transaction_id`. Requires Idempotency-Key (UUID) and a `reason` (1-255 chars). Saves the new reversal transaction's id to `reversal_transaction_id` (does not overwrite `transaction_id`).",
+            "description": "Role: EMPLOYEE only. Reverses the transaction in `transaction_id`. Requires Idempotency-Key (UUID) and a `reason` (1-255 chars). Saves the new reversal transaction's id to `reversal_transaction_id` (does not overwrite `transaction_id`). Reusing the same Idempotency-Key with a different payload returns 409.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"reason\": \"Customer dispute\"\n}",
@@ -1337,6 +1140,774 @@
                   "pm.environment.set(\"last_idempotency_key\", pm.environment.get(\"idempotency_key\"));",
                   "pm.environment.set(\"idempotency_key\", \"\");",
                   "}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Beneficiaries",
+      "description": "Customer-only saved beneficiary management (CUSTOMER role; EMPLOYEE/ADMIN forbidden). Requires `customer_token` and a separate ACTIVE target account in `beneficiary_account_id`.",
+      "item": [
+        {
+          "name": "Create Beneficiary",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/beneficiaries",
+              "host": ["{{base_url}}"],
+              "path": ["beneficiaries"]
+            },
+            "description": "Role: CUSTOMER only. Saves another customer's ACTIVE account as a beneficiary. Strict body: `beneficiary_account_id` (positive BIGINT string) and optional `nickname` (max 50 chars). The target account must exist, be ACTIVE, not belong to the caller, and not already be saved. Set `beneficiary_account_id` in the environment first (edit the nickname/account when re-running). Saves `data.beneficiary.beneficiary_id` to `beneficiary_id`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"beneficiary_account_id\": \"{{beneficiary_account_id}}\",\n  \"nickname\": \"My Beneficiary\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customer_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 201\", () => pm.response.to.have.status(201));",
+                  "pm.test(\"Response is JSON with success envelope\", () => {",
+                  "const json = pm.response.json();",
+                  "pm.expect(json).to.have.property(\"status\", \"success\");",
+                  "pm.expect(json).to.have.property(\"data\");",
+                  "});",
+                  "",
+                  "pm.test(\"Beneficiary returned with expected fields\", () => {",
+                  "const beneficiary = pm.response.json().data.beneficiary;",
+                  "[\"beneficiary_id\", \"customer_id\", \"beneficiary_account_id\", \"beneficiary_account_number\", \"nickname\", \"created_at\", \"beneficiary_customer_id\", \"beneficiary_customer_name\"].forEach((key) => pm.expect(beneficiary).to.have.property(key));",
+                  "});",
+                  "if (pm.response.code === 201) {",
+                  "pm.environment.set(\"beneficiary_id\", pm.response.json().data.beneficiary.beneficiary_id);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List Beneficiaries",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/beneficiaries?page=1&page_size=20&order=desc",
+              "host": ["{{base_url}}"],
+              "path": ["beneficiaries"],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1",
+                  "description": "Page number (min 1, default 1)"
+                },
+                {
+                  "key": "page_size",
+                  "value": "20",
+                  "description": "Items per page (1-100, default 20)"
+                },
+                {
+                  "key": "order",
+                  "value": "desc",
+                  "description": "asc | desc (default desc)"
+                }
+              ]
+            },
+            "description": "Role: CUSTOMER only. Lists only the authenticated customer's own beneficiaries, sorted by `created_at`. Optional pagination (`page`, `page_size`) and `order` (`asc` | `desc`). Returns `data.items` and `pagination`. EMPLOYEE/ADMIN receive 403.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customer_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Response is JSON with success envelope\", () => {",
+                  "const json = pm.response.json();",
+                  "pm.expect(json).to.have.property(\"status\", \"success\");",
+                  "pm.expect(json).to.have.property(\"data\");",
+                  "});",
+                  "",
+                  "pm.test(\"Beneficiary list and pagination returned\", () => {",
+                  "const data = pm.response.json().data;",
+                  "pm.expect(data).to.have.property(\"items\").that.is.an(\"array\");",
+                  "pm.expect(data).to.have.property(\"pagination\");",
+                  "[\"page\", \"page_size\", \"total_items\", \"total_pages\"].forEach((key) => pm.expect(data.pagination).to.have.property(key));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Beneficiary Details",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/beneficiaries/{{beneficiary_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["beneficiaries", "{{beneficiary_id}}"]
+            },
+            "description": "Role: CUSTOMER only; owner only (403 for another customer's beneficiary, 404 if not found). Requires `beneficiary_id` saved by Create Beneficiary or set manually.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customer_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Response is JSON with success envelope\", () => {",
+                  "const json = pm.response.json();",
+                  "pm.expect(json).to.have.property(\"status\", \"success\");",
+                  "pm.expect(json).to.have.property(\"data\");",
+                  "});",
+                  "",
+                  "pm.test(\"Beneficiary details returned\", () => {",
+                  "const beneficiary = pm.response.json().data.beneficiary;",
+                  "[\"beneficiary_id\", \"beneficiary_account_id\", \"beneficiary_account_number\", \"beneficiary_customer_id\", \"beneficiary_customer_name\"].forEach((key) => pm.expect(beneficiary).to.have.property(key));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update Beneficiary",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/beneficiaries/{{beneficiary_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["beneficiaries", "{{beneficiary_id}}"]
+            },
+            "description": "Role: CUSTOMER only; owner only. Strict body updates only `nickname` (string max 50 chars, or `null` to clear) and requires at least one field; extra fields are rejected. Updating a beneficiary never executes a financial transaction. Requires `beneficiary_id`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"nickname\": \"Updated Beneficiary\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customer_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Response is JSON with success envelope\", () => {",
+                  "const json = pm.response.json();",
+                  "pm.expect(json).to.have.property(\"status\", \"success\");",
+                  "pm.expect(json).to.have.property(\"data\");",
+                  "});",
+                  "",
+                  "pm.test(\"Beneficiary returned\", () => {",
+                  "const beneficiary = pm.response.json().data.beneficiary;",
+                  "[\"beneficiary_id\", \"nickname\"].forEach((key) => pm.expect(beneficiary).to.have.property(key));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete Beneficiary",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/beneficiaries/{{beneficiary_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["beneficiaries", "{{beneficiary_id}}"]
+            },
+            "description": "Role: CUSTOMER only; owner only. Deletes the beneficiary and returns `{ status: \"success\", data: { message: \"Beneficiary deleted successfully\" } }`. It does not affect any bank account or transaction. Requires `beneficiary_id`; run Create Beneficiary again to obtain a new ID for another test.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customer_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Response is JSON with success envelope\", () => {",
+                  "const json = pm.response.json();",
+                  "pm.expect(json).to.have.property(\"status\", \"success\");",
+                  "pm.expect(json).to.have.property(\"data\");",
+                  "});",
+                  "",
+                  "pm.test(\"Deletion message returned\", () => {",
+                  "const data = pm.response.json().data;",
+                  "pm.expect(data).to.have.property(\"message\").that.is.a(\"string\").and.not.empty;",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Employees",
+      "description": "Employee and admin account management (C-23..C-27). Administrative actions use `admin_token`; details/updates also allow an EMPLOYEE to access only their own record. Suspension deletes the target's session.",
+      "item": [
+        {
+          "name": "Create Employee",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/employees",
+              "host": ["{{base_url}}"],
+              "path": ["employees"]
+            },
+            "description": "Role: ADMIN only. Strict body creates an EMPLOYEE or ADMIN atomically in `users` + `employees` (status forced ACTIVE, no session created). Required fields: `full_name`, `email`, `password` (8+ chars, max 72 UTF-8 bytes), `phone`, `role` (EMPLOYEE | ADMIN), `employee_number`, `job_title`, `hire_date` (valid YYYY-MM-DD). Email, phone, and employee_number must be unique - edit the sample values before re-running. Saves `data.employee.employee_id` (same as `users.user_id`) to `employee_id`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"full_name\": \"Omar Hassan\",\n  \"email\": \"omar.hassan@example.com\",\n  \"password\": \"ChangeMe123!\",\n  \"phone\": \"0500000100\",\n  \"role\": \"EMPLOYEE\",\n  \"employee_number\": \"EMP-1001\",\n  \"job_title\": \"Teller\",\n  \"hire_date\": \"2026-01-15\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{admin_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 201\", () => pm.response.to.have.status(201));",
+                  "pm.test(\"Response is JSON with success envelope\", () => {",
+                  "const json = pm.response.json();",
+                  "pm.expect(json).to.have.property(\"status\", \"success\");",
+                  "pm.expect(json).to.have.property(\"data\");",
+                  "});",
+                  "",
+                  "pm.test(\"Employee returned with expected fields\", () => {",
+                  "const employee = pm.response.json().data.employee;",
+                  "[\"employee_id\", \"full_name\", \"email\", \"phone\", \"role\", \"status\", \"employee_number\", \"job_title\", \"hire_date\", \"created_at\"].forEach((key) => pm.expect(employee).to.have.property(key));",
+                  "pm.expect([\"EMPLOYEE\", \"ADMIN\"]).to.include(employee.role);",
+                  "pm.expect(employee.status).to.eql(\"ACTIVE\");",
+                  "pm.expect(employee).to.not.have.property(\"password_hash\");",
+                  "});",
+                  "if (pm.response.code === 201) {",
+                  "pm.environment.set(\"employee_id\", pm.response.json().data.employee.employee_id);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List Employees",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/employees?page=1&page_size=20&order=desc",
+              "host": ["{{base_url}}"],
+              "path": ["employees"],
+              "query": [
+                {
+                  "key": "role",
+                  "value": "EMPLOYEE",
+                  "description": "Filter by role: EMPLOYEE | ADMIN (optional)",
+                  "disabled": true
+                },
+                {
+                  "key": "status",
+                  "value": "ACTIVE",
+                  "description": "Filter by status: ACTIVE | SUSPENDED (optional)",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1",
+                  "description": "Page number (min 1, default 1)"
+                },
+                {
+                  "key": "page_size",
+                  "value": "20",
+                  "description": "Items per page (1-100, default 20)"
+                },
+                {
+                  "key": "order",
+                  "value": "desc",
+                  "description": "asc | desc (default desc)"
+                }
+              ]
+            },
+            "description": "Role: ADMIN only. Paginated employee list sorted by `created_at` then `user_id`. Optional filters `role` (EMPLOYEE | ADMIN) and `status` (ACTIVE | SUSPENDED) can be enabled in the Params tab; `page`/`page_size`/`order` are validated. Returns `data.items` (never `password_hash`) and `pagination`.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{admin_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Response is JSON with success envelope\", () => {",
+                  "const json = pm.response.json();",
+                  "pm.expect(json).to.have.property(\"status\", \"success\");",
+                  "pm.expect(json).to.have.property(\"data\");",
+                  "});",
+                  "",
+                  "pm.test(\"Employee list and pagination returned\", () => {",
+                  "const data = pm.response.json().data;",
+                  "pm.expect(data).to.have.property(\"items\").that.is.an(\"array\");",
+                  "pm.expect(data).to.have.property(\"pagination\");",
+                  "[\"page\", \"page_size\", \"total_items\", \"total_pages\"].forEach((key) => pm.expect(data.pagination).to.have.property(key));",
+                  "if (data.items.length > 0) {",
+                  "pm.expect(data.items[0]).to.not.have.property(\"password_hash\");",
+                  "}",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Employee Details",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/employees/{{employee_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["employees", "{{employee_id}}"]
+            },
+            "description": "Roles: ADMIN (any employee) or EMPLOYEE (self only; another employee returns 403; CUSTOMER forbidden). A customer ID or nonexistent employee ID returns 404. Requires `employee_id` saved by Create Employee or set manually (`employee_id` equals `users.user_id`).",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{admin_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Response is JSON with success envelope\", () => {",
+                  "const json = pm.response.json();",
+                  "pm.expect(json).to.have.property(\"status\", \"success\");",
+                  "pm.expect(json).to.have.property(\"data\");",
+                  "});",
+                  "",
+                  "pm.test(\"Employee details returned\", () => {",
+                  "const employee = pm.response.json().data.employee;",
+                  "[\"employee_id\", \"full_name\", \"email\", \"phone\", \"role\", \"status\", \"employee_number\", \"job_title\", \"hire_date\"].forEach((key) => pm.expect(employee).to.have.property(key));",
+                  "pm.expect(employee).to.not.have.property(\"password_hash\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update Employee",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/employees/{{employee_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["employees", "{{employee_id}}"]
+            },
+            "description": "Roles: ADMIN (any employee; may update `full_name`, `phone`, `job_title`, `hire_date`) or EMPLOYEE (self only; only `full_name`/`phone`; `job_title`/`hire_date` self-update returns 403). Strict body requires at least one field; `role`, `status`, `email`, `employee_number`, passwords, and unknown fields are rejected. Requires `employee_id`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"full_name\": \"Omar Hassan\",\n  \"job_title\": \"Senior Teller\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{admin_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Response is JSON with success envelope\", () => {",
+                  "const json = pm.response.json();",
+                  "pm.expect(json).to.have.property(\"status\", \"success\");",
+                  "pm.expect(json).to.have.property(\"data\");",
+                  "});",
+                  "",
+                  "pm.test(\"Updated employee returned\", () => {",
+                  "const employee = pm.response.json().data.employee;",
+                  "pm.expect(employee).to.have.property(\"employee_id\");",
+                  "pm.expect(employee).to.have.property(\"full_name\");",
+                  "pm.expect(employee).to.have.property(\"job_title\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Suspend Employee",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/employees/{{employee_id}}/status",
+              "host": ["{{base_url}}"],
+              "path": ["employees", "{{employee_id}}", "status"]
+            },
+            "description": "Role: ADMIN only. Strict body `{ \"status\": \"SUSPENDED\" }`. Cannot suspend your own account (409), set the current status again (409), or suspend the last ACTIVE ADMIN (409). Suspension deletes the target employee's session atomically, so the old token fails immediately; login returns 403 while suspended. Requires `employee_id` (default: the employee created by Create Employee).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"SUSPENDED\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{admin_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Response is JSON with success envelope\", () => {",
+                  "const json = pm.response.json();",
+                  "pm.expect(json).to.have.property(\"status\", \"success\");",
+                  "pm.expect(json).to.have.property(\"data\");",
+                  "});",
+                  "",
+                  "pm.test(\"Employee is SUSPENDED\", () => {",
+                  "const employee = pm.response.json().data.employee;",
+                  "pm.expect(employee).to.have.property(\"employee_id\");",
+                  "pm.expect(employee).to.have.property(\"status\", \"SUSPENDED\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reactivate Employee",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/employees/{{employee_id}}/status",
+              "host": ["{{base_url}}"],
+              "path": ["employees", "{{employee_id}}", "status"]
+            },
+            "description": "Role: ADMIN only. Strict body `{ \"status\": \"ACTIVE\" }`. Reactivates a suspended employee; setting the current status returns 409. No session is restored - the employee must log in again for a new token. Requires `employee_id`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"ACTIVE\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{admin_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Response is JSON with success envelope\", () => {",
+                  "const json = pm.response.json();",
+                  "pm.expect(json).to.have.property(\"status\", \"success\");",
+                  "pm.expect(json).to.have.property(\"data\");",
+                  "});",
+                  "",
+                  "pm.test(\"Employee is ACTIVE\", () => {",
+                  "const employee = pm.response.json().data.employee;",
+                  "pm.expect(employee).to.have.property(\"employee_id\");",
+                  "pm.expect(employee).to.have.property(\"status\", \"ACTIVE\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Account Status",
+      "description": "Account status transition placed after transaction workflows so the active test account stays ACTIVE for deposits, withdrawals, transfers, and reversals. Requires employee_token and a saved account_id.",
+      "item": [
+        {
+          "name": "Update Account Status",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/accounts/{{account_id}}/status",
+              "host": ["{{base_url}}"],
+              "path": ["accounts", "{{account_id}}", "status"]
+            },
+            "description": "Role: EMPLOYEE only. Body `status`: ACTIVE | FROZEN | CLOSED. Audited. Placed after transaction workflows because the default body freezes the active test account.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"FROZEN\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{employee_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Response is JSON with success envelope\", () => {",
+                  "const json = pm.response.json();",
+                  "pm.expect(json).to.have.property(\"status\", \"success\");",
+                  "pm.expect(json).to.have.property(\"data\");",
+                  "});",
+                  "",
+                  "pm.test(\"Account returned\", () => pm.expect(pm.response.json().data.account).to.have.property(\"account_id\"));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Session",
+      "description": "Final logout placed after all role workflows so customer_token remains valid for earlier Transfer and Beneficiary requests.",
+      "item": [
+        {
+          "name": "Logout",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/auth/logout",
+              "host": ["{{base_url}}"],
+              "path": ["auth", "logout"]
+            },
+            "description": "Deletes the caller's session (idempotent for a valid JWT with no session). Returns 401 for an invalid/expired JWT. Uses `customer_token`; replace the variable to log out another role. Placed last in the collection so earlier authenticated requests retain their sessions.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customer_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Response is JSON with success envelope\", () => {",
+                  "const json = pm.response.json();",
+                  "pm.expect(json).to.have.property(\"status\", \"success\");",
+                  "pm.expect(json).to.have.property(\"data\");",
+                  "});",
+                  "",
+                  "pm.test(\"Logout message returned\", () => pm.expect(pm.response.json().data).to.have.property(\"message\"));"
                 ]
               }
             }

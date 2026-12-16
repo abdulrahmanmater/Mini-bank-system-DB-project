@@ -36,6 +36,13 @@ Employee/admin management rules (approved Phase 10 decisions D1–D10; implement
 - **Excluded:** hard deletion, role promotion/demotion, password change/reset, and public registration have no endpoints in Phase 10.
 - **Audit:** successful creation/update/suspension/reactivation write `audit_logs` rows (`entity_type = 'EMPLOYEES'`, actions `EMPLOYEE_CREATED`/`EMPLOYEE_UPDATED`/`EMPLOYEE_SUSPENDED`/`EMPLOYEE_REACTIVATED`) in the same transaction as the primary write; failed `400`/`403`/`404`/`409` paths write no audit row and leave no partial changes; audit `details` never contain passwords or password hashes.
 
+Customer suspension rules (approved; verified against the current implementation and `API_CONTRACT.md`):
+
+- A suspended customer cannot log in or use the API and cannot initiate financial operations themselves, including transfers and withdrawals. Customer-initiated transfers reject a suspended initiator (`403`), and withdrawals are employee-performed operations that require the account owner to be `ACTIVE` (`409` otherwise).
+- A suspended customer's account may still receive a deposit initiated by an authorized employee, provided the target bank account is `ACTIVE` and the customer is `APPROVED`.
+- Suspending a user does not automatically freeze or close their bank accounts.
+- User suspension (`users.status`) and bank account status (`bank_accounts.status`) are independent concepts: suspending or reactivating a user never changes `bank_accounts.status`, and opening, freezing, activating, or closing an account never changes `users.status`.
+
 ## 3. Customer Registration and Approval
 
 Customer approval statuses:
@@ -51,7 +58,7 @@ Rules:
 - Banking operations require an approved customer.
 - The reviewer and review time should be recorded when a decision is made.
 
-Implementation note (source-verified; not runtime-verified against live PostgreSQL): `PATCH /api/customers/:customer_id/approval` is restricted to authenticated `EMPLOYEE` users (`ADMIN`/`CUSTOMER` forbidden), accepts only `APPROVED`/`REJECTED`, and updates only `PENDING` customers (already-reviewed customers return `409`). The reviewer is resolved from the authenticated user via `employees.user_id`, and a successful decision writes an `audit_logs` row (`CUSTOMER_APPROVED`/`CUSTOMER_REJECTED`, actor employee user ID, customer ID, previous/new approval status, reviewer/review time, timestamp) in the same DB transaction as the customer update. Failed `404`/`409` paths write no audit row; other operations do not yet write audit logs.
+Implementation note (source-verified; not runtime-verified against live PostgreSQL): `PATCH /api/customers/:customer_id/approval` is restricted to authenticated `EMPLOYEE` users (`ADMIN`/`CUSTOMER` forbidden), accepts only `APPROVED`/`REJECTED`, and updates only `PENDING` customers (already-reviewed customers return `409`). The reviewer is resolved from the authenticated user via `employees.user_id`, and a successful decision writes an `audit_logs` row (`CUSTOMER_APPROVED`/`CUSTOMER_REJECTED`, actor employee user ID, customer ID, previous/new approval status, reviewer/review time, timestamp) in the same DB transaction as the customer update. Failed `404`/`409` paths write no audit row; beneficiary operations and some other operations do not yet write audit logs.
 
 ## 4. Bank Accounts
 
@@ -111,6 +118,7 @@ General rules:
 - Deposits are performed by authorized employees.
 - The destination account must be ACTIVE.
 - The customer must be APPROVED.
+- The account owner may be ACTIVE or SUSPENDED; user suspension does not freeze the account (see §2).
 - The deposit fee is 0 EGP.
 
 ## 7. Withdrawals
@@ -118,6 +126,7 @@ General rules:
 - Withdrawals are performed by authorized employees.
 - The source account must be ACTIVE.
 - The customer must be APPROVED.
+- The account owner must be ACTIVE (see §2).
 - The account must have enough balance to cover the withdrawal amount and fee.
 - The withdrawal fee is 10 EGP.
 
@@ -201,8 +210,8 @@ The backend is responsible for enforcing journal balance because the current dat
 
 Do not invent answers for these questions:
 
-- What is the exact ADMIN permission matrix? (Partially resolved in Phase 10 for employee management — see §2: ADMIN-only creation/listing/suspension, ADMIN-or-self details/updates; reports/config/audit access remains undecided.)
-- Suspension behavior for account owners during reversals is defined in §9 (affected owners must be `ACTIVE`); employee suspension/reactivation workflow is decided in §2 (Phase 10, C-27); a general/customer suspension workflow remains undecided.
+- What is the exact ADMIN permission matrix? (Partially resolved in Phase 10 for employee management — see §2: ADMIN-only creation/listing/suspension/reactivation, ADMIN-or-self details/updates; reports/config/audit access remains undecided.)
+- Suspension behavior for account owners during reversals is defined in §9 (affected owners must be `ACTIVE`); employee suspension/reactivation workflow is decided in §2 (Phase 10, C-27); customer suspension effects on deposits, withdrawals, transfers, and account status are decided in §2, while a management workflow/endpoint for suspending customer users remains undecided.
 - Which other operations require employee approval or processing remains to be finalized (reversals require none beyond the acting employee; see §9).
 
 Resolve these decisions before implementing affected features.

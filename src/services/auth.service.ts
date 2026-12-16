@@ -14,6 +14,7 @@ import {
   replaceUserSession,
   type CreatedCustomerUser,
 } from "../repositories/auth.repository";
+import { recordFailedLoginAttempt } from "../repositories/failed-attempts.repository";
 import { hashPassword, comparePassword } from "../utils/password";
 import { generateAccessToken, verifyAccessToken } from "../utils/jwt";
 import { hashAccessToken } from "../utils/token-hash";
@@ -55,10 +56,29 @@ export const registerCustomer = async (
   return createCustomerAccount(input, passwordHash);
 };
 
-export const login = async (input: LoginInput): Promise<LoginResult> => {
+const recordFailedLoginSafely = async (
+  userId: string | null,
+  ipAddress: string | null | undefined,
+): Promise<void> => {
+  try {
+    await recordFailedLoginAttempt({
+      userId,
+      failureReason: "Invalid email or password",
+      ipAddress: ipAddress ?? null,
+    });
+  } catch {
+    // Never mask the authentication error if failure logging itself fails.
+  }
+};
+
+export const login = async (
+  input: LoginInput,
+  ipAddress?: string | null,
+): Promise<LoginResult> => {
   const user = await findUserForLogin(input.email);
 
   if (!user) {
+    await recordFailedLoginSafely(null, ipAddress);
     throw new UnauthorizedError("Invalid email or password");
   }
 
@@ -68,6 +88,7 @@ export const login = async (input: LoginInput): Promise<LoginResult> => {
   );
 
   if (!passwordMatches) {
+    await recordFailedLoginSafely(user.id, ipAddress);
     throw new UnauthorizedError("Invalid email or password");
   }
 

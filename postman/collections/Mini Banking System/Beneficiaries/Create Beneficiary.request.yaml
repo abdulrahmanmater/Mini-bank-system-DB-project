@@ -1,0 +1,39 @@
+$kind: http-request
+name: 'Create Beneficiary'
+description: 'Role: CUSTOMER only. Saves another customer''s ACTIVE account as a beneficiary. Strict body: `beneficiary_account_id` (positive BIGINT string) and optional `nickname` (max 50 chars). The target account must exist, be ACTIVE, not belong to the caller, and not already be saved. Set `beneficiary_account_id` in the environment first (edit the nickname/account when re-running). Saves `data.beneficiary.beneficiary_id` to `beneficiary_id`.'
+method: POST
+url: '{{base_url}}/beneficiaries'
+order: 1000
+headers:
+  - key: 'Content-Type'
+    value: 'application/json'
+body:
+  type: json
+  content: |-
+    {
+      "beneficiary_account_id": "{{beneficiary_account_id}}",
+      "nickname": "My Beneficiary"
+    }
+auth:
+  type: bearer
+  credentials:
+    - key: token
+      value: '{{customer_token}}'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Status code is 201", () => pm.response.to.have.status(201));
+      pm.test("Response is JSON with success envelope", () => {
+      const json = pm.response.json();
+      pm.expect(json).to.have.property("status", "success");
+      pm.expect(json).to.have.property("data");
+      });
+
+      pm.test("Beneficiary returned with expected fields", () => {
+      const beneficiary = pm.response.json().data.beneficiary;
+      ["beneficiary_id", "customer_id", "beneficiary_account_id", "beneficiary_account_number", "nickname", "created_at", "beneficiary_customer_id", "beneficiary_customer_name"].forEach((key) => pm.expect(beneficiary).to.have.property(key));
+      });
+      if (pm.response.code === 201) {
+      pm.environment.set("beneficiary_id", pm.response.json().data.beneficiary.beneficiary_id);
+      }

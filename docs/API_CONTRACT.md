@@ -335,7 +335,7 @@ Notes: `expires_in` is calculated from the issued JWT as `exp - iat` (seconds). 
 - One active session per user: new login creates or replaces the previous session.
 - JWT is linked to DB session (`sid` + SHA-256 token hash stored in `sessions.session_token_hash`).
 - No refresh token.
-- Failed login logging to `failed_attempts` is **deferred** (not part of initial authentication implementation).
+- Invalid login attempts (unknown email or wrong password) are recorded in `failed_attempts` with `attempt_type = 'LOGIN'`, nullable `user_id`, the safe fixed `failure_reason` `"Invalid email or password"`, and request IP when available; passwords, hashes, and tokens are never stored, and logging failures never mask the original `401`. Suspended users with valid credentials receive `403` and are not logged as invalid-credential attempts.
 
 ### F. Database Impact
 
@@ -951,7 +951,7 @@ Notes: `total_amount` is a **calculated API response field** (not a DB column). 
 - Reads: `users`/role, `employees` (resolve acting employee), `bank_accounts` (lock), `customers` (approval), `transaction_types` (DEPOSIT), `fees`, `ledger_accounts`.
 - Inserts: `transactions`, `journal_entries`, `journal_entry_lines` (2+ lines), `audit_logs` (`DEPOSIT_COMPLETED`).
 - Updates: `bank_accounts.balance` (destination +amount).
-- Failed path (PROPOSED): insert `failed_attempts` (no partial financial writes). Financial-operation failure logging through `failed_attempts` is not yet implemented unless current source code proves otherwise.
+- Failed business path: after rollback, insert a `failed_attempts` row (`FINANCIAL_TRANSACTION`, transaction type `DEPOSIT`, relevant account/amount/actor/IP/safe reason) through a separate pool query with no partial financial writes; unexpected database/internal errors and fee-configuration errors are not recorded as business failures, and logging failures never mask the original error.
 - Transaction: **required**.
 
 ---
@@ -1036,7 +1036,7 @@ Note: `total_amount` is a **calculated API response field** (not a DB column). F
 ### F. Database Impact
 
 - Reads: `bank_accounts` (lock), `customers`, `employees` (acting employee), `transaction_types`, `fees`, `ledger_accounts`, `users`.
-- Inserts: `transactions`, `journal_entries`, `journal_entry_lines`, `audit_logs` (`WITHDRAWAL_COMPLETED`), `failed_attempts` on failed business attempt (PROPOSED; not yet implemented unless source code proves otherwise).
+- Inserts: `transactions`, `journal_entries`, `journal_entry_lines`, `audit_logs` (`WITHDRAWAL_COMPLETED`); failed business attempts after rollback insert a separate `failed_attempts` row (`FINANCIAL_TRANSACTION`, transaction type `WITHDRAWAL`, relevant account/amount/actor/IP/safe reason) via the pool (unexpected database/internal errors are not recorded; logging failures never mask the original error).
 - Updates: `bank_accounts.balance` (decrease by amount+fee).
 - Transaction: **required**.
 
@@ -1166,7 +1166,7 @@ Example (`TOTAL_DEBIT`):
 ### F. Database Impact
 
 - Reads: `users`, `customers`, `bank_accounts` (source+destination, locked), `transaction_types`, `fees`, `transaction_limits`, `transactions` (daily total), `beneficiaries` (if used), `ledger_accounts`.
-- Inserts: `transactions`, `journal_entries`, `journal_entry_lines`, `audit_logs` (`TRANSFER_COMPLETED`, including the normalized-request idempotency fingerprint in `details`), `failed_attempts` (PROPOSED on rejected business attempt; deferred/not initial implementation).
+- Inserts: `transactions`, `journal_entries`, `journal_entry_lines`, `audit_logs` (`TRANSFER_COMPLETED`, including the normalized-request idempotency fingerprint in `details`); failed business attempts after rollback insert a separate `failed_attempts` row (`FINANCIAL_TRANSACTION`, transaction type `TRANSFER`, source account/attempted amount/actor/IP/safe reason) via the pool (unexpected database/internal errors are not recorded; logging failures never mask the original error).
 - Updates: `bank_accounts.balance` for source and destination.
 - Transaction: **required** with row locking.
 
@@ -1400,7 +1400,7 @@ Example:
 
 - Reads/locks: `employees` (actor), `transaction_types`/`fees` (REVERSAL), `ledger_accounts`, original `transactions` row (`FOR UPDATE`), `users` owners (`FOR SHARE`), `bank_accounts` (`FOR UPDATE`), `customers` approval.
 - Inserts: reversal `transactions` row, `journal_entries` + `journal_entry_lines`, one `audit_logs` row (`TRANSACTION_REVERSED`, `entity_type=TRANSACTIONS`, entity = reversal id, details include original id/type, reason, refunded fee, resulting balances, idempotency key). Updates: affected `bank_accounts.balance`, original `transactions.status` → `REVERSED`.
-- Transaction: **required** — all of the above commit or roll back together; failed `404`/`409` paths write no financial or audit records. Reads via C-15/C-16 are unchanged and never expose journal/audit/idempotency data beyond the existing serialized fields.
+- Transaction: **required** — all of the above commit or roll back together; failed `404`/`409` paths write no financial or audit records. Failed business attempts after rollback insert a separate `failed_attempts` row (`FINANCIAL_TRANSACTION`, transaction type `REVERSAL`, relevant account/amount where known, actor/IP/safe reason) via the pool; unexpected database/internal errors and fee-configuration errors are not recorded, and logging failures never mask the original error. Reads via C-15/C-16 are unchanged and never expose journal/audit/idempotency data beyond the existing serialized fields.
 
 ---
 
@@ -1828,7 +1828,7 @@ Dedicated module `src/routes/employees.routes.ts` mounted at `/api/employees` (`
 
 - Read-only, highly restricted (ADMIN/TBD). Paginated/filterable by date/user/type (PROPOSED).
 - DB: reads `failed_attempts`, `users`, `transaction_types`, `bank_accounts`.
-- Note: failed login-attempt logging is deferred. Financial-operation failure logging through `failed_attempts` is not yet implemented unless current source code proves otherwise. Endpoint may exist later as a read-only view.
+- Note: failed-attempt writes (`failed_attempts`) are implemented for invalid login credentials and confirmed business failures in deposit/withdrawal/transfer/reversal operations; this read endpoint itself remains planned.
 
 ### A-10 GET /api/reports/daily-transaction-summary (Planned)
 
@@ -1884,7 +1884,7 @@ Dedicated module `src/routes/employees.routes.ts` mounted at `/api/employees` (`
 - Employee-referenced fields (`processed_by_employee_id`, `opened_by_employee_id`, `reviewed_by`) are FKs to `employees.user_id` (same value as employee's `users.user_id`). JWT identifies user; backend resolves employee record by `employees.user_id`.
 - `transactions.total_amount` does not exist in DB; if returned by API it is a calculated field (`amount + fee_amount` for normal debit/credit semantics as documented per endpoint).
 - `validate_transaction_consistency()` exists in DB but is not trigger-attached; backend must enforce equivalent transaction-shape rules.
-- Failed login-attempt logging is deferred. Financial-operation failure logging through `failed_attempts` is not yet implemented unless current source code proves otherwise. Do not describe proposed logging as existing implemented behavior.
+- Failed-attempt logging is implemented: invalid login credentials insert `failed_attempts` (`LOGIN`, nullable `user_id`, fixed safe reason, request IP); confirmed business failures in deposits/withdrawals/transfers/reversals insert `failed_attempts` (`FINANCIAL_TRANSACTION`, transaction type, relevant account/amount where known, actor/IP/safe reason) after rollback through a separate pool query. Unexpected database/internal errors and fee-configuration errors are not recorded as business failures, and logging failures never mask the original error. No failed-attempt read endpoint exists (`A-09` remains planned); do not invent lockout or auto-blocking behavior from these records.
 - Audit logging is implemented for successful `PATCH /api/customers/:customer_id/approval` (`CUSTOMER_APPROVED`/`CUSTOMER_REJECTED`, `CUSTOMERS`), `POST /api/accounts` (`ACCOUNT_OPENED`, `BANK_ACCOUNTS`), `PATCH /api/accounts/:account_id/status` (`ACCOUNT_FROZEN`/`ACCOUNT_ACTIVATED`/`ACCOUNT_CLOSED`, `BANK_ACCOUNTS`), completed deposits/withdrawals/transfers (`DEPOSIT_COMPLETED`/`WITHDRAWAL_COMPLETED`/`TRANSFER_COMPLETED`, `TRANSACTIONS`), and completed reversals (`TRANSACTION_REVERSED`, `TRANSACTIONS`), and employee management (`EMPLOYEE_CREATED`/`EMPLOYEE_UPDATED`/`EMPLOYEE_SUSPENDED`/`EMPLOYEE_REACTIVATED`, `EMPLOYEES` — Phase 10, C-23..C-27), inserted atomically with each primary write. Failed `404`/`409` paths write no audit logs, other operations write no audit logs yet, and no audit-log read endpoint is implemented (`A-08` remains Planned).
 - Financial operations (deposits, withdrawals, transfers, reversals) lock affected `bank_accounts` rows (`SELECT ... FOR UPDATE`) and verify `status = 'ACTIVE'` inside the transaction to prevent race conditions with concurrent status updates or closures; reversals additionally lock the original transaction row and affected owner users (see §2.10 and C-17).
 - Reversal (implemented in code, C-17): EMPLOYEE-only full reversal, at most once, of COMPLETED DEPOSIT/WITHDRAWAL/TRANSFER (never a REVERSAL); separate `REVERSAL` transaction referencing the original (`reference_transaction_id`) with swapped accounts, copied original `amount`/`fee_amount` (fee refunded; configured REVERSAL fee must be 0), its own mirrored journal entry (original fee refunded, zero-fee lines omitted), original financial fields/journal/`completed_at` unchanged with only status → `REVERSED`, all atomic with ordered locks and explicit idempotency/unique-violation recovery.

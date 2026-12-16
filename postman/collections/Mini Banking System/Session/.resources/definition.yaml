@@ -1,0 +1,4 @@
+$kind: collection
+name: 'Session'
+description: 'Final logout placed after all role workflows so customer_token remains valid for earlier Transfer and Beneficiary requests.'
+order: 9000

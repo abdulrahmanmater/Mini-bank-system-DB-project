@@ -1,5 +1,5 @@
 $kind: collection
 name: Mini Banking System
-description: 'Postman collection for the implemented Mini Banking System API (Express 5 + PostgreSQL). See README.md for setup. Beneficiary endpoints are not implemented in the backend and therefore not included.'
+description: 'Postman collection for the implemented Mini Banking System API (Express 5 + PostgreSQL). See README.md for setup, role tokens, ID automation, and idempotency guidance. Includes health, authentication, customers, bank accounts, transactions, beneficiaries and employees/administrators.'
 auth:
   type: noauth

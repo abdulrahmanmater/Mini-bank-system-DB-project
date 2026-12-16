@@ -1,0 +1,26 @@
+$kind: http-request
+name: 'Get Beneficiary Details'
+description: 'Role: CUSTOMER only; owner only (403 for another customer''s beneficiary, 404 if not found). Requires `beneficiary_id` saved by Create Beneficiary or set manually.'
+method: GET
+url: '{{base_url}}/beneficiaries/{{beneficiary_id}}'
+order: 3000
+auth:
+  type: bearer
+  credentials:
+    - key: token
+      value: '{{customer_token}}'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Status code is 200", () => pm.response.to.have.status(200));
+      pm.test("Response is JSON with success envelope", () => {
+      const json = pm.response.json();
+      pm.expect(json).to.have.property("status", "success");
+      pm.expect(json).to.have.property("data");
+      });
+
+      pm.test("Beneficiary details returned", () => {
+      const beneficiary = pm.response.json().data.beneficiary;
+      ["beneficiary_id", "beneficiary_account_id", "beneficiary_account_number", "beneficiary_customer_id", "beneficiary_customer_name"].forEach((key) => pm.expect(beneficiary).to.have.property(key));
+      });

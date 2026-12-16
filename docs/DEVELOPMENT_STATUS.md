@@ -57,7 +57,7 @@ The live PostgreSQL schema exists and is treated as frozen. The backend has a la
 | Audit logging | Partially implemented | Successful customer approval/rejection, bank account opening/status updates, completed deposits/withdrawals/transfers/reversals (`DEPOSIT_COMPLETED`/`WITHDRAWAL_COMPLETED`/`TRANSFER_COMPLETED`/`TRANSACTION_REVERSED`), and employee creation/updates/suspension/reactivation (`EMPLOYEE_CREATED`/`EMPLOYEE_UPDATED`/`EMPLOYEE_SUSPENDED`/`EMPLOYEE_REACTIVATED`, `EMPLOYEES`) write `audit_logs` atomically with their primary writes; other operations do not yet write audit logs |
 | Error handling | Partially implemented | Active global handler exists; `src/middlewares/error.middleware.ts` and `src/errors/error-codes.ts` are empty placeholders |
 | API contract | Partially implemented | Health/error shapes exist; registration, login, logout, `GET /api/auth/me`, customer, bank account, and transaction endpoints use `{status:"success",data}`; no finalized envelope/versioning decision |
-| Validation | Partially implemented | Generic Zod middleware exists; auth, customer, bank account, and transaction schemas exist; other feature schemas not implemented |
+| Validation | Partially implemented | Generic Zod middleware exists; auth, customer, bank account, transaction, beneficiary, and employee schemas exist; remaining feature schemas not implemented |
 
 ## 3. Not Implemented
 

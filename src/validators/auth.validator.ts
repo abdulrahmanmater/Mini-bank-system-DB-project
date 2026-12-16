@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-const isValidCalendarDate = (value: string): boolean => {
+export const isValidCalendarDate = (value: string): boolean => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
     return false;
   }
@@ -13,6 +13,17 @@ const isValidCalendarDate = (value: string): boolean => {
     date.getUTCMonth() === month - 1 &&
     date.getUTCDate() === day
   );
+};
+
+export const isValidDateOfBirth = (
+  value: string,
+  now: Date = new Date(),
+): boolean => {
+  if (!isValidCalendarDate(value)) {
+    return false;
+  }
+
+  return value <= now.toISOString().slice(0, 10);
 };
 
 const MAX_PASSWORD_BYTES = 72;
@@ -34,7 +45,10 @@ export const registerCustomerSchema = z.object({
     national_id: z.string().trim().min(1).max(20),
     date_of_birth: z
       .string()
-      .refine(isValidCalendarDate, "date_of_birth must be a valid YYYY-MM-DD date"),
+      .refine(
+        (value) => isValidDateOfBirth(value),
+        "date_of_birth must be a valid YYYY-MM-DD date not in the future",
+      ),
     address: z.string().trim().min(1),
   }),
   params: z.object({}).optional(),

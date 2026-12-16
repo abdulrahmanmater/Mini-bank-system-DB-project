@@ -1,11 +1,13 @@
 import { DatabaseError, type PoolClient } from "pg";
 
 import pool from "../config/database";
+import { AppError } from "../errors/app-error";
 import { BadRequestError } from "../errors/bad-request-error";
 import { ConflictError } from "../errors/conflict-error";
 import { ForbiddenError } from "../errors/forbidden-error";
 import { InternalServerError } from "../errors/internal-server-error";
 import { NotFoundError } from "../errors/not-found-error";
+import { recordFailedFinancialAttempt } from "./failed-attempts.repository";
 import {
   MAX_MINOR_UNITS,
   formatMinorToDecimal,
@@ -22,6 +24,10 @@ const WITHDRAWAL_FEE_REVENUE_LEDGER_CODE = "4100";
 const TRANSFER_FEE_REVENUE_LEDGER_CODE = "4000";
 const IDEMPOTENCY_CONFLICT_MESSAGE =
   "Idempotency key already used with a different request";
+const NON_BUSINESS_FAILURE_MESSAGES = new Set([
+  "Deposit fee must be zero",
+  "Reversal fee must be zero",
+]);
 
 export interface TransactionRecord {
   transaction_id: string;
@@ -47,6 +53,7 @@ export interface CashTransactionRepositoryInput {
   description: string | null;
   idempotencyKey: string;
   employeeUserId: string;
+  ipAddress?: string | null;
 }
 
 export interface CashTransactionResult {
@@ -67,6 +74,7 @@ export interface TransferTransactionRepositoryInput {
   description: string | null;
   idempotencyKey: string;
   customerUserId: string;
+  ipAddress?: string | null;
 }
 
 export interface TransferTransactionResult {
@@ -79,6 +87,7 @@ export interface ReversalTransactionRepositoryInput {
   reason: string;
   idempotencyKey: string;
   employeeUserId: string;
+  ipAddress?: string | null;
 }
 
 export interface ReversalTransactionResult {
@@ -160,7 +169,11 @@ interface LockedUserRow {
 
 interface CustomerApprovalRow {
   approval_status: "PENDING" | "APPROVED" | "REJECTED";
-  user_status: "ACTIVE" | "SUSPENDED";
+}
+
+interface FailedFinancialAttemptContext {
+  accountId: string | null;
+  attemptedAmountMinor: bigint | null;
 }
 
 interface JournalLineInput {
@@ -200,6 +213,35 @@ const parseDbMoneyToMinor = (value: string): bigint => {
   }
 
   return minor;
+};
+
+const logFailedFinancialAttemptSafely = async (
+  transactionTypeName: TransactionKind,
+  actorUserId: string,
+  context: FailedFinancialAttemptContext,
+  ipAddress: string | null | undefined,
+  error: unknown,
+): Promise<void> => {
+  if (!(error instanceof AppError) || error.statusCode >= 500) {
+    return;
+  }
+
+  if (NON_BUSINESS_FAILURE_MESSAGES.has(error.message)) {
+    return;
+  }
+
+  try {
+    await recordFailedFinancialAttempt({
+      userId: actorUserId,
+      transactionTypeName,
+      accountId: context.accountId,
+      attemptedAmountMinor: context.attemptedAmountMinor,
+      failureReason: error.message || "Financial transaction failed",
+      ipAddress: ipAddress ?? null,
+    });
+  } catch {
+    // Never mask the original financial error if failure logging fails.
+  }
 };
 
 const findEmployeeIdOrThrow = async (
@@ -668,12 +710,9 @@ const executeCashTransaction = async (
 
       const customerResult = await client.query<CustomerApprovalRow>(
         `
-          SELECT
-            c.approval_status,
-            u.status AS user_status
-          FROM customers AS c
-          INNER JOIN users AS u ON u.user_id = c.user_id
-          WHERE c.user_id = $1::bigint
+          SELECT approval_status
+          FROM customers
+          WHERE user_id = $1::bigint
           LIMIT 1
         `,
         [bankAccount.customer_id],
@@ -688,12 +727,8 @@ const executeCashTransaction = async (
         throw new ConflictError("Customer is not approved");
       }
 
-      if (
-        customer.user_status !== "ACTIVE" &&
-        customer.user_status !== "SUSPENDED"
-      ) {
-        throw new ConflictError("Account owner status is not allowed");
-      }
+      // Approved deposit rule: the account owner may be ACTIVE or SUSPENDED.
+      // users.status is a DB enum with only those two values, so no extra check is needed.
 
       const balanceMinor = parseDbMoneyToMinor(bankAccount.balance);
       resultingBalanceMinor = balanceMinor + input.amountMinor + feeMinor;
@@ -1019,6 +1054,11 @@ const executeCashTransactionWithRecovery = async (
   kind: CashTransactionKind,
   input: CashTransactionRepositoryInput,
 ): Promise<CashTransactionResult> => {
+  const failureContext: FailedFinancialAttemptContext = {
+    accountId: input.accountId,
+    attemptedAmountMinor: input.amountMinor,
+  };
+
   try {
     return await executeCashTransaction(kind, input);
   } catch (error) {
@@ -1027,51 +1067,69 @@ const executeCashTransactionWithRecovery = async (
       error.code === "23505" &&
       error.constraint === "uq_transactions_idempotency"
     ) {
-      const transactionTypeResult = await pool.query<TransactionTypeRow>(
-        `
-          SELECT
-            transaction_type_id::text AS transaction_type_id,
-            name
-          FROM transaction_types
-          WHERE name = $1
-          LIMIT 1
-        `,
-        [kind],
-      );
+      try {
+        const transactionTypeResult = await pool.query<TransactionTypeRow>(
+          `
+            SELECT
+              transaction_type_id::text AS transaction_type_id,
+              name
+            FROM transaction_types
+            WHERE name = $1
+            LIMIT 1
+          `,
+          [kind],
+        );
 
-      const transactionType = transactionTypeResult.rows[0];
-      if (!transactionType) {
-        throw error;
+        const transactionType = transactionTypeResult.rows[0];
+        if (!transactionType) {
+          throw error;
+        }
+
+        const existingResult = await pool.query<TransactionRow>(
+          EXISTING_TRANSACTION_SQL,
+          [input.employeeUserId, input.idempotencyKey],
+        );
+
+        const existingTransaction = existingResult.rows[0];
+        if (!existingTransaction) {
+          throw error;
+        }
+
+        const isSameRequest = isSameNormalizedRequest(existingTransaction, {
+          transactionTypeId: transactionType.transaction_type_id,
+          kind,
+          accountId: input.accountId,
+          amountMinor: input.amountMinor,
+          description: input.description,
+        });
+
+        if (!isSameRequest) {
+          throw new ConflictError(IDEMPOTENCY_CONFLICT_MESSAGE);
+        }
+
+        return {
+          transaction: mapTransactionRow(existingTransaction, kind),
+          replayed: true,
+        };
+      } catch (recoveryError) {
+        await logFailedFinancialAttemptSafely(
+          kind,
+          input.employeeUserId,
+          failureContext,
+          input.ipAddress,
+          recoveryError,
+        );
+        throw recoveryError;
       }
-
-      const existingResult = await pool.query<TransactionRow>(
-        EXISTING_TRANSACTION_SQL,
-        [input.employeeUserId, input.idempotencyKey],
-      );
-
-      const existingTransaction = existingResult.rows[0];
-      if (!existingTransaction) {
-        throw error;
-      }
-
-      const isSameRequest = isSameNormalizedRequest(existingTransaction, {
-        transactionTypeId: transactionType.transaction_type_id,
-        kind,
-        accountId: input.accountId,
-        amountMinor: input.amountMinor,
-        description: input.description,
-      });
-
-      if (!isSameRequest) {
-        throw new ConflictError(IDEMPOTENCY_CONFLICT_MESSAGE);
-      }
-
-      return {
-        transaction: mapTransactionRow(existingTransaction, kind),
-        replayed: true,
-      };
     }
 
+    await logFailedFinancialAttemptSafely(
+      kind,
+      input.employeeUserId,
+      failureContext,
+      input.ipAddress,
+      error,
+    );
     throw error;
   }
 };
@@ -1603,6 +1661,11 @@ const executeTransferTransaction = async (
 const executeTransferTransactionWithRecovery = async (
   input: TransferTransactionRepositoryInput,
 ): Promise<TransferTransactionResult> => {
+  const failureContext: FailedFinancialAttemptContext = {
+    accountId: input.sourceAccountId,
+    attemptedAmountMinor: input.requestedMinor,
+  };
+
   try {
     return await executeTransferTransaction(input);
   } catch (error) {
@@ -1611,77 +1674,95 @@ const executeTransferTransactionWithRecovery = async (
       error.code === "23505" &&
       error.constraint === "uq_transactions_idempotency"
     ) {
-      const transactionTypeResult = await pool.query<TransactionTypeRow>(
-        `
-          SELECT
-            transaction_type_id::text AS transaction_type_id,
-            name
-          FROM transaction_types
-          WHERE name = $1
-          LIMIT 1
-        `,
-        ["TRANSFER"],
-      );
-
-      const transactionType = transactionTypeResult.rows[0];
-      if (!transactionType) {
-        throw error;
-      }
-
-      const existingResult = await pool.query<TransactionRow>(
-        EXISTING_TRANSACTION_SQL,
-        [input.customerUserId, input.idempotencyKey],
-      );
-
-      const existingTransaction = existingResult.rows[0];
-      if (!existingTransaction) {
-        throw error;
-      }
-
-      if (
-        existingTransaction.transaction_type_id !==
-        transactionType.transaction_type_id
-      ) {
-        throw new ConflictError(IDEMPOTENCY_CONFLICT_MESSAGE);
-      }
-
-      const auditResult = await pool.query<AuditDetailsRow>(
-        TRANSFER_AUDIT_SQL,
-        [existingTransaction.transaction_id],
-      );
-
-      const auditRow = auditResult.rows[0];
-      const storedFingerprint = auditRow
-        ? parseTransferFingerprint(auditRow.details)
-        : null;
-
-      if (!storedFingerprint) {
-        throw new InternalServerError(
-          "Transfer idempotency fingerprint is missing or malformed",
+      try {
+        const transactionTypeResult = await pool.query<TransactionTypeRow>(
+          `
+            SELECT
+              transaction_type_id::text AS transaction_type_id,
+              name
+            FROM transaction_types
+            WHERE name = $1
+            LIMIT 1
+          `,
+          ["TRANSFER"],
         );
+
+        const transactionType = transactionTypeResult.rows[0];
+        if (!transactionType) {
+          throw error;
+        }
+
+        const existingResult = await pool.query<TransactionRow>(
+          EXISTING_TRANSACTION_SQL,
+          [input.customerUserId, input.idempotencyKey],
+        );
+
+        const existingTransaction = existingResult.rows[0];
+        if (!existingTransaction) {
+          throw error;
+        }
+
+        if (
+          existingTransaction.transaction_type_id !==
+          transactionType.transaction_type_id
+        ) {
+          throw new ConflictError(IDEMPOTENCY_CONFLICT_MESSAGE);
+        }
+
+        const auditResult = await pool.query<AuditDetailsRow>(
+          TRANSFER_AUDIT_SQL,
+          [existingTransaction.transaction_id],
+        );
+
+        const auditRow = auditResult.rows[0];
+        const storedFingerprint = auditRow
+          ? parseTransferFingerprint(auditRow.details)
+          : null;
+
+        if (!storedFingerprint) {
+          throw new InternalServerError(
+            "Transfer idempotency fingerprint is missing or malformed",
+          );
+        }
+
+        const expectedFingerprint: TransferFingerprint = {
+          amount_mode: input.amountMode,
+          requested_amount: formatMinorToDecimal(input.requestedMinor),
+          source_account_id: input.sourceAccountId,
+          destination_account_id: input.destinationAccountId,
+          description: input.description,
+        };
+
+        if (!isSameTransferFingerprint(storedFingerprint, expectedFingerprint)) {
+          throw new ConflictError(IDEMPOTENCY_CONFLICT_MESSAGE);
+        }
+
+        return {
+          transaction: mapTransferTransactionRow(
+            existingTransaction,
+            storedFingerprint,
+          ),
+          replayed: true,
+        };
+      } catch (recoveryError) {
+        await logFailedFinancialAttemptSafely(
+          "TRANSFER",
+          input.customerUserId,
+          failureContext,
+          input.ipAddress,
+          recoveryError,
+        );
+        throw recoveryError;
       }
-
-      const expectedFingerprint: TransferFingerprint = {
-        amount_mode: input.amountMode,
-        requested_amount: formatMinorToDecimal(input.requestedMinor),
-        source_account_id: input.sourceAccountId,
-        destination_account_id: input.destinationAccountId,
-        description: input.description,
-      };
-
-      if (!isSameTransferFingerprint(storedFingerprint, expectedFingerprint)) {
-        throw new ConflictError(IDEMPOTENCY_CONFLICT_MESSAGE);
-      }
-
-      return {
-        transaction: mapTransferTransactionRow(
-          existingTransaction,
-          storedFingerprint,
-        ),
-        replayed: true,
-      };
     }
 
+    await logFailedFinancialAttemptSafely(
+      "TRANSFER",
+      input.customerUserId,
+      failureContext,
+      input.ipAddress,
+      error,
+    );
     throw error;
   }
 };
@@ -1708,6 +1789,7 @@ const isSameReversalRequest = (
 
 const executeReversalTransaction = async (
   input: ReversalTransactionRepositoryInput,
+  failureContext: FailedFinancialAttemptContext,
 ): Promise<ReversalTransactionResult> => {
   const client = await pool.connect();
 
@@ -1777,6 +1859,16 @@ const executeReversalTransaction = async (
     const originalTransaction = originalResult.rows[0];
     if (!originalTransaction) {
       throw new NotFoundError("Transaction not found");
+    }
+
+    failureContext.accountId =
+      originalTransaction.destination_account_id ??
+      originalTransaction.source_account_id;
+    const trackedOriginalAmountMinor = parseDecimalToMinor(
+      originalTransaction.amount,
+    );
+    if (trackedOriginalAmountMinor !== null && trackedOriginalAmountMinor > 0n) {
+      failureContext.attemptedAmountMinor = trackedOriginalAmountMinor;
     }
 
     const existingAfterLockResult = await client.query<TransactionRow>(
@@ -2337,8 +2429,13 @@ const executeReversalTransaction = async (
 const executeReversalTransactionWithRecovery = async (
   input: ReversalTransactionRepositoryInput,
 ): Promise<ReversalTransactionResult> => {
+  const failureContext: FailedFinancialAttemptContext = {
+    accountId: null,
+    attemptedAmountMinor: null,
+  };
+
   try {
-    return await executeReversalTransaction(input);
+    return await executeReversalTransaction(input, failureContext);
   } catch (error) {
     if (
       error instanceof DatabaseError &&
@@ -2346,52 +2443,70 @@ const executeReversalTransactionWithRecovery = async (
       (error.constraint === "uq_transactions_idempotency" ||
         error.constraint === "uq_transactions_single_reversal_reference")
     ) {
-      const transactionTypeResult = await pool.query<TransactionTypeRow>(
-        `
-          SELECT
-            transaction_type_id::text AS transaction_type_id,
-            name
-          FROM transaction_types
-          WHERE name = 'REVERSAL'
-          LIMIT 1
-        `,
-      );
+      try {
+        const transactionTypeResult = await pool.query<TransactionTypeRow>(
+          `
+            SELECT
+              transaction_type_id::text AS transaction_type_id,
+              name
+            FROM transaction_types
+            WHERE name = 'REVERSAL'
+            LIMIT 1
+          `,
+        );
 
-      const transactionType = transactionTypeResult.rows[0];
-      if (!transactionType) {
-        throw error;
-      }
-
-      const existingResult = await pool.query<TransactionRow>(
-        EXISTING_TRANSACTION_SQL,
-        [input.employeeUserId, input.idempotencyKey],
-      );
-
-      const existingTransaction = existingResult.rows[0];
-      if (existingTransaction) {
-        if (
-          !isSameReversalRequest(
-            existingTransaction,
-            transactionType.transaction_type_id,
-            input,
-          )
-        ) {
-          throw new ConflictError(IDEMPOTENCY_CONFLICT_MESSAGE);
+        const transactionType = transactionTypeResult.rows[0];
+        if (!transactionType) {
+          throw error;
         }
 
-        return {
-          transaction: mapTransactionRow(existingTransaction, "REVERSAL"),
-          replayed: true,
-        };
-      }
+        const existingResult = await pool.query<TransactionRow>(
+          EXISTING_TRANSACTION_SQL,
+          [input.employeeUserId, input.idempotencyKey],
+        );
 
-      if (error.constraint === "uq_transactions_single_reversal_reference") {
-        throw new ConflictError("Transaction has already been reversed");
-      }
+        const existingTransaction = existingResult.rows[0];
+        if (existingTransaction) {
+          if (
+            !isSameReversalRequest(
+              existingTransaction,
+              transactionType.transaction_type_id,
+              input,
+            )
+          ) {
+            throw new ConflictError(IDEMPOTENCY_CONFLICT_MESSAGE);
+          }
 
-      throw error;
+          return {
+            transaction: mapTransactionRow(existingTransaction, "REVERSAL"),
+            replayed: true,
+          };
+        }
+
+        if (error.constraint === "uq_transactions_single_reversal_reference") {
+          throw new ConflictError("Transaction has already been reversed");
+        }
+
+        throw error;
+      } catch (recoveryError) {
+        await logFailedFinancialAttemptSafely(
+          "REVERSAL",
+          input.employeeUserId,
+          failureContext,
+          input.ipAddress,
+          recoveryError,
+        );
+        throw recoveryError;
+      }
     }
 
+    await logFailedFinancialAttemptSafely(
+      "REVERSAL",
+      input.employeeUserId,
+      failureContext,
+      input.ipAddress,
+      error,
+    );
     throw error;
   }
 };

@@ -1,0 +1,35 @@
+$kind: http-request
+name: 'Update Beneficiary'
+description: 'Role: CUSTOMER only; owner only. Strict body updates only `nickname` (string max 50 chars, or `null` to clear) and requires at least one field; extra fields are rejected. Updating a beneficiary never executes a financial transaction. Requires `beneficiary_id`.'
+method: PATCH
+url: '{{base_url}}/beneficiaries/{{beneficiary_id}}'
+order: 4000
+headers:
+  - key: 'Content-Type'
+    value: 'application/json'
+body:
+  type: json
+  content: |-
+    {
+      "nickname": "Updated Beneficiary"
+    }
+auth:
+  type: bearer
+  credentials:
+    - key: token
+      value: '{{customer_token}}'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Status code is 200", () => pm.response.to.have.status(200));
+      pm.test("Response is JSON with success envelope", () => {
+      const json = pm.response.json();
+      pm.expect(json).to.have.property("status", "success");
+      pm.expect(json).to.have.property("data");
+      });
+
+      pm.test("Beneficiary returned", () => {
+      const beneficiary = pm.response.json().data.beneficiary;
+      ["beneficiary_id", "nickname"].forEach((key) => pm.expect(beneficiary).to.have.property(key));
+      });

@@ -87,6 +87,7 @@ export interface CreateDepositInput {
   description?: string | null;
   idempotencyKey: string;
   employeeUserId: string;
+  ipAddress?: string | null;
 }
 
 export const createDeposit = async (
@@ -98,6 +99,7 @@ export const createDeposit = async (
     description: normalizeDescription(input.description),
     idempotencyKey: assertValidIdempotencyKey(input.idempotencyKey),
     employeeUserId: input.employeeUserId,
+    ipAddress: input.ipAddress ?? null,
   });
 };
 
@@ -107,6 +109,7 @@ export interface CreateWithdrawalInput {
   description?: string | null;
   idempotencyKey: string;
   employeeUserId: string;
+  ipAddress?: string | null;
 }
 
 export const createWithdrawal = async (
@@ -118,6 +121,7 @@ export const createWithdrawal = async (
     description: normalizeDescription(input.description),
     idempotencyKey: assertValidIdempotencyKey(input.idempotencyKey),
     employeeUserId: input.employeeUserId,
+    ipAddress: input.ipAddress ?? null,
   });
 };
 
@@ -129,6 +133,7 @@ export interface CreateTransferInput {
   description?: string | null;
   idempotencyKey: string;
   customerUserId: string;
+  ipAddress?: string | null;
 }
 
 export const createTransfer = async (
@@ -142,6 +147,7 @@ export const createTransfer = async (
     description: normalizeDescription(input.description),
     idempotencyKey: assertValidIdempotencyKey(input.idempotencyKey),
     customerUserId: input.customerUserId,
+    ipAddress: input.ipAddress ?? null,
   });
 };
 
@@ -150,6 +156,7 @@ export interface CreateReversalInput {
   reason: string;
   idempotencyKey: string;
   employeeUserId: string;
+  ipAddress?: string | null;
 }
 
 const normalizeReason = (value: string): string => {
@@ -175,6 +182,7 @@ export const createReversal = async (
     reason: normalizeReason(input.reason),
     idempotencyKey: assertValidIdempotencyKey(input.idempotencyKey),
     employeeUserId: input.employeeUserId,
+    ipAddress: input.ipAddress ?? null,
   });
 };
 

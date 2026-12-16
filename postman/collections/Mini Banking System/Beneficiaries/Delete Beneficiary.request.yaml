@@ -1,0 +1,26 @@
+$kind: http-request
+name: 'Delete Beneficiary'
+description: 'Role: CUSTOMER only; owner only. Deletes the beneficiary and returns `{ status: "success", data: { message: "Beneficiary deleted successfully" } }`. It does not affect any bank account or transaction. Requires `beneficiary_id`; run Create Beneficiary again to obtain a new ID for another test.'
+method: DELETE
+url: '{{base_url}}/beneficiaries/{{beneficiary_id}}'
+order: 5000
+auth:
+  type: bearer
+  credentials:
+    - key: token
+      value: '{{customer_token}}'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Status code is 200", () => pm.response.to.have.status(200));
+      pm.test("Response is JSON with success envelope", () => {
+      const json = pm.response.json();
+      pm.expect(json).to.have.property("status", "success");
+      pm.expect(json).to.have.property("data");
+      });
+
+      pm.test("Deletion message returned", () => {
+      const data = pm.response.json().data;
+      pm.expect(data).to.have.property("message").that.is.a("string").and.not.empty;
+      });

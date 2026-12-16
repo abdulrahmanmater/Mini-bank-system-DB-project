@@ -1,0 +1,4 @@
+$kind: collection
+name: 'Account Status'
+description: 'Account status transition placed after transaction workflows so the active test account stays ACTIVE for deposits, withdrawals, transfers, and reversals. Requires employee_token and a saved account_id.'
+order: 8000

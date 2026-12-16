@@ -1,6 +1,6 @@
 $kind: http-request
 name: 'Deposit'
-description: 'Role: EMPLOYEE only. Requires Idempotency-Key (UUID). Returns 201 on first execution, 200 on replay of the same key with the same payload. Saves `transaction_id`.'
+description: 'Role: EMPLOYEE only. Requires Idempotency-Key (UUID). Returns 201 on first execution, 200 on replay of the same key with the same payload. Saves `transaction_id`. Reusing the same Idempotency-Key with a different payload returns 409.'
 method: POST
 url: '{{base_url}}/transactions/deposits'
 order: 1000

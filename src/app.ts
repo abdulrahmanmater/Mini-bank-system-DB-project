@@ -2,6 +2,8 @@ import express from "express";
 import cors from "cors";
 import helmet from "helmet";
 
+import { buildCorsOptions } from "./config/cors";
+import env from "./config/env";
 import { globalErrorHandler } from "./middlewares/global-error-handler";
 import { notFound } from "./middlewares/not-found.middleware";
 import routes from "./routes";
@@ -9,7 +11,7 @@ import routes from "./routes";
 const app = express();
 
 app.use(helmet());
-app.use(cors());
+app.use(cors(buildCorsOptions(env)));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
