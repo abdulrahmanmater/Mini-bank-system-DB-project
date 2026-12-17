@@ -7,8 +7,8 @@
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
-    "test": "node --import tsx --test tests/*.test.ts tests/unit/*.test.ts",
-  "test:integration": "node --import tsx --test tests/integration/*.test.ts"
+    "test": "node --import tsx --import ./tests/setup-env.ts --test tests/*.test.ts tests/unit/*.test.ts",
+  "test:integration": "node --import tsx --import ./tests/setup-env.ts --test-concurrency=1 --test tests/integration/*.test.ts"
   },
   "repository": {
     "type": "git",

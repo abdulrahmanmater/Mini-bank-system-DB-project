@@ -100,6 +100,9 @@ test("buildEnv validates NODE_ENV", () => {
     if (nodeEnv === "production") {
       source.CORS_ORIGINS = "https://app.example.com";
     }
+    if (nodeEnv === "test") {
+      source.DB_NAME = "mini_bank_system_test";
+    }
 
     assert.equal(buildEnv(source).NODE_ENV, nodeEnv);
   }

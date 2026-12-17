@@ -94,6 +94,23 @@ const parseNodeEnv = (source: EnvSource): NodeEnv => {
   return raw as NodeEnv;
 };
 
+// Extracts the database name from a PostgreSQL connection URL (the pathname
+// segment, e.g. "/mini_bank_system_test" => "mini_bank_system_test"). Returns
+// undefined when no database is present or the URL is malformed. Only the path
+// is inspected; credentials are never read or surfaced.
+const parseDatabaseNameFromUrl = (url: string): string | undefined => {
+  try {
+    const parsed = new URL(url);
+    const pathname = parsed.pathname;
+    if (!pathname || pathname === "/" || pathname === "") {
+      return undefined;
+    }
+    return pathname.startsWith("/") ? pathname.slice(1) : pathname;
+  } catch {
+    return undefined;
+  }
+};
+
 const parseJwtSecret = (source: EnvSource): string => {
   const value = requiredString(source, "JWT_SECRET");
 
@@ -211,6 +228,34 @@ const parseCorsOrigins = (
 
 export const buildEnv = (source: EnvSource = process.env): AppEnv => {
   const nodeEnv = parseNodeEnv(source);
+
+  // Fail-closed test-database guard. When NODE_ENV is "test", the configured
+  // database must be the disposable test database; never the development
+  // database. Validating here (before database.ts constructs the pool) ensures
+  // an unsafe pool can never be created, protecting direct pool.query() usage
+  // as well as connectDatabase().
+  //
+  // database.ts prefers DATABASE_URL over the individual DB_* settings, so the
+  // test guard resolves the effective connection target the same way: DATABASE_URL's
+  // database segment when present, otherwise DB_NAME. A non-empty DATABASE_URL that
+  // does not resolve to the test database is rejected.
+  if (nodeEnv === "test") {
+    const databaseUrl = getOptionalTrimmed(source, "DATABASE_URL");
+    const dbName = getOptionalTrimmed(source, "DB_NAME");
+
+    const effectiveDbName =
+      databaseUrl.length > 0
+        ? parseDatabaseNameFromUrl(databaseUrl)
+        : dbName;
+
+    if (effectiveDbName !== "mini_bank_system_test") {
+      throw new Error(
+        "Refusing to resolve test environment: the test database must be 'mini_bank_system_test' when NODE_ENV is 'test'. " +
+          "Use the test setup module (tests/setup-env.ts) before running tests.",
+      );
+    }
+  }
+
   const databaseUrl = getOptionalTrimmed(source, "DATABASE_URL");
   const hasDatabaseUrl = databaseUrl.length > 0;
 

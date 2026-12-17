@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "crypto";
 import { createServer } from "node:http";
 import http from "node:http";
+import { PoolClient } from "pg";
 
 import pool from "../../src/config/database";
 import app from "../../src/app";
@@ -208,38 +209,50 @@ async function cleanup(
   customerUserId?: string,
   accountId?: string,
 ): Promise<void> {
-  const client = await pool.connect();
+  let client: PoolClient | undefined;
   try {
-    await client.query("BEGIN");
+    client = await pool.connect();
+    const errors: Error[] = [];
+    const deletions: Array<Promise<unknown>> = [];
+
     if (accountId) {
-      await client.query(`DELETE FROM failed_attempts WHERE account_id = $1::bigint`, [accountId]);
-      await client.query(
+      deletions.push(client.query(`DELETE FROM failed_attempts WHERE account_id = $1::bigint`, [accountId]));
+      deletions.push(client.query(
         `DELETE FROM journal_entry_lines WHERE journal_entry_id IN (SELECT je.journal_entry_id FROM journal_entries je JOIN transactions t ON je.transaction_id = t.transaction_id WHERE t.source_account_id = $1::bigint OR t.destination_account_id = $1::bigint)`,
         [accountId],
-      );
-      await client.query(
+      ));
+      deletions.push(client.query(
         `DELETE FROM journal_entries WHERE transaction_id IN (SELECT transaction_id FROM transactions WHERE source_account_id = $1::bigint OR destination_account_id = $1::bigint)`,
         [accountId],
-      );
-      await client.query(`DELETE FROM transactions WHERE source_account_id = $1::bigint OR destination_account_id = $1::bigint`, [accountId]);
-      await client.query(`DELETE FROM bank_accounts WHERE account_id = $1::bigint`, [accountId]);
+      ));
+      deletions.push(client.query(`DELETE FROM transactions WHERE source_account_id = $1::bigint OR destination_account_id = $1::bigint`, [accountId]));
+      deletions.push(client.query(`DELETE FROM bank_accounts WHERE account_id = $1::bigint`, [accountId]));
     }
+
     const userIds = customerUserId ? [employeeUserId, customerUserId] : [employeeUserId];
-    await client.query(`DELETE FROM audit_logs WHERE user_id = ANY($1::bigint[]) OR entity_id = ANY($1::bigint[])`, [userIds]);
-    await client.query(`DELETE FROM sessions WHERE user_id = ANY($1::bigint[])`, [userIds]);
+    deletions.push(client.query(`DELETE FROM audit_logs WHERE user_id = ANY($1::bigint[]) OR entity_id = ANY($1::bigint[])`, [userIds]));
+    deletions.push(client.query(`DELETE FROM sessions WHERE user_id = ANY($1::bigint[])`, [userIds]));
+
     if (customerUserId) {
-      await client.query(`DELETE FROM bank_accounts WHERE customer_id = $1::bigint`, [customerUserId]);
-      await client.query(`DELETE FROM customers WHERE user_id = $1::bigint`, [customerUserId]);
+      deletions.push(client.query(`DELETE FROM bank_accounts WHERE customer_id = $1::bigint`, [customerUserId]));
+      deletions.push(client.query(`DELETE FROM customers WHERE user_id = $1::bigint`, [customerUserId]));
     }
-    await client.query(`DELETE FROM fees WHERE updated_by_employee_id = ANY($1::bigint[])`, [userIds]);
-    await client.query(`DELETE FROM employees WHERE user_id = ANY($1::bigint[])`, [userIds]);
-    await client.query(`DELETE FROM users WHERE user_id = ANY($1::bigint[])`, [userIds]);
-    await client.query("COMMIT");
-  } catch (err) {
-    await client.query("ROLLBACK");
-    throw err;
+    deletions.push(client.query(`DELETE FROM fees WHERE updated_by_employee_id = ANY($1::bigint[])`, [userIds]));
+    deletions.push(client.query(`DELETE FROM employees WHERE user_id = ANY($1::bigint[])`, [userIds]));
+    deletions.push(client.query(`DELETE FROM users WHERE user_id = ANY($1::bigint[])`, [userIds]));
+
+    for (const deletion of deletions) {
+      try {
+        await deletion;
+      } catch (err) {
+        errors.push(err instanceof Error ? err : new Error(String(err)));
+      }
+    }
+    if (errors.length > 0) {
+      throw new AggregateError(errors, `cleanup failed for employee ${employeeUserId}`);
+    }
   } finally {
-    client.release();
+    if (client) await client.release();
   }
 }
 
@@ -247,9 +260,12 @@ async function cleanup(
 
 test("integration: CUSTOMER can view own account statement", async (t) => {
   const employeeUserId = await createEmployee();
+  t.after(async () => { await cleanup(employeeUserId); });
   await setFeesToZero(employeeUserId);
   const { userId: customerUserId, token: customerToken } = await createAuthenticatedUser("CUSTOMER", "ACTIVE", employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId); });
   const accountId = await createAccountWithEmployee(customerUserId, employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId, accountId); });
 
   await createDeposit({
     destinationAccountId: accountId,
@@ -326,17 +342,24 @@ test("integration: CUSTOMER can view own account statement", async (t) => {
   const firstItem = data.items[0];
   assert.equal((firstItem as { initiated_by_user_id?: string }).initiated_by_user_id, undefined);
   assert.equal((firstItem as { processed_by_employee_id?: string }).processed_by_employee_id, undefined);
-
-  await cleanup(employeeUserId, customerUserId, accountId);
 });
 
 test("integration: CUSTOMER gets 403 for another customer's account", async (t) => {
   const employeeUserId = await createEmployee();
+  t.after(async () => { await cleanup(employeeUserId); });
   await setFeesToZero(employeeUserId);
   const customerUserId = await createAuthenticatedUser("CUSTOMER", "ACTIVE", employeeUserId);
-  const accountId = await createAccountWithEmployee(customerUserId.userId, employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId.userId); });
+  let accountId: string | undefined;
+  t.after(async () => {
+    if (accountId) await cleanup(employeeUserId, customerUserId.userId, accountId);
+    else await cleanup(employeeUserId, customerUserId.userId);
+  });
 
-  const { token: otherToken } = await createAuthenticatedUser("CUSTOMER", "ACTIVE");
+  accountId = await createAccountWithEmployee(customerUserId.userId, employeeUserId);
+
+  const { token: otherToken, userId: otherCustomerUserId } = await createAuthenticatedUser("CUSTOMER", "ACTIVE");
+  t.after(async () => { await cleanup(otherCustomerUserId); });
 
   const res = await httpRequest(
     "GET",
@@ -345,16 +368,19 @@ test("integration: CUSTOMER gets 403 for another customer's account", async (t) 
   );
 
   assert.equal(res.statusCode, 403);
-  await cleanup(employeeUserId, customerUserId.userId, accountId);
 });
 
 test("integration: EMPLOYEE can view any account's statement", async (t) => {
   const employeeUserId = await createEmployee();
+  t.after(async () => { await cleanup(employeeUserId); });
   await setFeesToZero(employeeUserId);
   const { userId: customerUserId, token: customerToken } = await createAuthenticatedUser("CUSTOMER", "ACTIVE", employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId); });
   const accountId = await createAccountWithEmployee(customerUserId, employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId, accountId); });
 
-  const { token: employeeToken } = await createAuthenticatedUser("EMPLOYEE", "ACTIVE");
+  const { token: employeeToken, userId: reviewerEmployeeUserId } = await createAuthenticatedUser("EMPLOYEE", "ACTIVE");
+  t.after(async () => { await cleanup(reviewerEmployeeUserId); });
 
   await createDeposit({
     destinationAccountId: accountId,
@@ -383,17 +409,19 @@ test("integration: EMPLOYEE can view any account's statement", async (t) => {
   const item = data.items[0];
   assert.equal(item.initiated_by_user_id, employeeUserId);
   assert.equal(item.processed_by_employee_id, employeeUserId);
-
-  await cleanup(employeeUserId, customerUserId, accountId);
 });
 
 test("integration: ADMIN can view any account's statement", async (t) => {
   const employeeUserId = await createEmployee();
+  t.after(async () => { await cleanup(employeeUserId); });
   await setFeesToZero(employeeUserId);
   const { userId: customerUserId } = await createAuthenticatedUser("CUSTOMER", "ACTIVE", employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId); });
   const accountId = await createAccountWithEmployee(customerUserId, employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId, accountId); });
 
-  const { token: adminToken } = await createAuthenticatedUser("ADMIN", "ACTIVE");
+  const { token: adminToken, userId: adminUserId } = await createAuthenticatedUser("ADMIN", "ACTIVE");
+  t.after(async () => { await cleanup(adminUserId); });
 
   const res = await httpRequest(
     "GET",
@@ -405,12 +433,11 @@ test("integration: ADMIN can view any account's statement", async (t) => {
   const body = res.body as { status: string; data: { summary: { closing_balance: string } } };
   assert.equal(body.status, "success");
   assert.equal(body.data.summary.closing_balance, "1000.00");
-
-  await cleanup(employeeUserId, customerUserId, accountId);
 });
 
 test("integration: non-existent account returns 404", async (t) => {
-  const { token: employeeToken } = await createAuthenticatedUser("EMPLOYEE", "ACTIVE");
+  const { token: employeeToken, userId: employeeUserId } = await createAuthenticatedUser("EMPLOYEE", "ACTIVE");
+  t.after(async () => { await cleanup(employeeUserId); });
 
   const res = await httpRequest(
     "GET",
@@ -432,9 +459,12 @@ test("integration: unauthenticated request returns 401", async (t) => {
 
 test("integration: neither from nor to returns full statement", async (t) => {
   const employeeUserId = await createEmployee();
+  t.after(async () => { await cleanup(employeeUserId); });
   await setFeesToZero(employeeUserId);
   const { userId: customerUserId, token: customerToken } = await createAuthenticatedUser("CUSTOMER", "ACTIVE", employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId); });
   const accountId = await createAccountWithEmployee(customerUserId, employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId, accountId); });
 
   await createDeposit({
     destinationAccountId: accountId,
@@ -466,15 +496,16 @@ test("integration: neither from nor to returns full statement", async (t) => {
   assert.equal(body.data.summary.total_credits, "1500.00");
   assert.equal(body.data.summary.net_change, "1300.00");
   assert.equal(body.data.pagination.total_items, 3);
-
-  await cleanup(employeeUserId, customerUserId, accountId);
 });
 
 test("integration: only from supplied", async (t) => {
   const employeeUserId = await createEmployee();
+  t.after(async () => { await cleanup(employeeUserId); });
   await setFeesToZero(employeeUserId);
   const { userId: customerUserId, token: customerToken } = await createAuthenticatedUser("CUSTOMER", "ACTIVE", employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId); });
   const accountId = await createAccountWithEmployee(customerUserId, employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId, accountId); });
 
   await createDeposit({
     destinationAccountId: accountId,
@@ -519,15 +550,16 @@ test("integration: only from supplied", async (t) => {
   assert.equal(body.data.summary.total_debits, "0.00");
   assert.equal(body.data.summary.total_credits, "200.00");
   assert.equal(body.data.items.length, 1);
-
-  await cleanup(employeeUserId, customerUserId, accountId);
 });
 
 test("integration: only to supplied", async (t) => {
   const employeeUserId = await createEmployee();
+  t.after(async () => { await cleanup(employeeUserId); });
   await setFeesToZero(employeeUserId);
   const { userId: customerUserId, token: customerToken } = await createAuthenticatedUser("CUSTOMER", "ACTIVE", employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId); });
   const accountId = await createAccountWithEmployee(customerUserId, employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId, accountId); });
 
   await createDeposit({
     destinationAccountId: accountId,
@@ -586,12 +618,11 @@ test("integration: only to supplied", async (t) => {
   assert.equal(body.data.summary.total_debits, "0.00");
   assert.equal(body.data.summary.total_credits, "1100.00");
   assert.equal(body.data.items.length, 2);
-
-  await cleanup(employeeUserId, customerUserId, accountId);
 });
 
 test("integration: from > to returns 400", async (t) => {
-  const { token: customerToken } = await createAuthenticatedUser("CUSTOMER", "ACTIVE");
+  const { token: customerToken, userId: customerUserId } = await createAuthenticatedUser("CUSTOMER", "ACTIVE");
+  t.after(async () => { await cleanup(customerUserId); });
 
   const res = await httpRequest(
     "GET",
@@ -604,9 +635,12 @@ test("integration: from > to returns 400", async (t) => {
 
 test("integration: date range filtering excludes entries outside range", async (t) => {
   const employeeUserId = await createEmployee();
+  t.after(async () => { await cleanup(employeeUserId); });
   await setFeesToZero(employeeUserId);
   const { userId: customerUserId, token: customerToken } = await createAuthenticatedUser("CUSTOMER", "ACTIVE", employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId); });
   const accountId = await createAccountWithEmployee(customerUserId, employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId, accountId); });
 
   await createDeposit({
     destinationAccountId: accountId,
@@ -640,15 +674,16 @@ test("integration: date range filtering excludes entries outside range", async (
   const body = res.body as { data: { summary: { closing_balance: string }; items: unknown[] } };
   assert.equal(body.data.summary.closing_balance, "1100.00");
   assert.equal(body.data.items.length, 0);
-
-  await cleanup(employeeUserId, customerUserId, accountId);
 });
 
 test("integration: transaction_type filter works", async (t) => {
   const employeeUserId = await createEmployee();
+  t.after(async () => { await cleanup(employeeUserId); });
   await setFeesToZero(employeeUserId);
   const { userId: customerUserId, token: customerToken } = await createAuthenticatedUser("CUSTOMER", "ACTIVE", employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId); });
   const accountId = await createAccountWithEmployee(customerUserId, employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId, accountId); });
 
   await createDeposit({
     destinationAccountId: accountId,
@@ -677,15 +712,16 @@ test("integration: transaction_type filter works", async (t) => {
   assert.equal(body.data.items.length, 1);
   assert.equal(body.data.items[0].transaction_type, "WITHDRAWAL");
   assert.equal(body.data.summary.total_debits, "50.00");
-
-  await cleanup(employeeUserId, customerUserId, accountId);
 });
 
 test("integration: status filter works", async (t) => {
   const employeeUserId = await createEmployee();
+  t.after(async () => { await cleanup(employeeUserId); });
   await setFeesToZero(employeeUserId);
   const { userId: customerUserId, token: customerToken } = await createAuthenticatedUser("CUSTOMER", "ACTIVE", employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId); });
   const accountId = await createAccountWithEmployee(customerUserId, employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId, accountId); });
 
   await createDeposit({
     destinationAccountId: accountId,
@@ -705,15 +741,16 @@ test("integration: status filter works", async (t) => {
   const body = res.body as { data: { items: Array<{ status: string }> } };
   assert.equal(body.data.items.length, 1);
   assert.equal(body.data.items[0].status, "COMPLETED");
-
-  await cleanup(employeeUserId, customerUserId, accountId);
 });
 
 test("integration: pagination works", async (t) => {
   const employeeUserId = await createEmployee();
+  t.after(async () => { await cleanup(employeeUserId); });
   await setFeesToZero(employeeUserId);
   const { userId: customerUserId, token: customerToken } = await createAuthenticatedUser("CUSTOMER", "ACTIVE", employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId); });
   const accountId = await createAccountWithEmployee(customerUserId, employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId, accountId); });
 
   for (let i = 0; i < 3; i++) {
     await createDeposit({
@@ -737,14 +774,13 @@ test("integration: pagination works", async (t) => {
   assert.equal(body.data.pagination.total_items, 3);
   assert.equal(body.data.pagination.total_pages, 2);
   assert.equal(body.data.pagination.page_size, 2);
-
-  await cleanup(employeeUserId, customerUserId, accountId);
 });
 
 test("integration: empty account statement returns zero balances", async (t) => {
   const employeeUserId = await createEmployee();
   const { userId: customerUserId, token: customerToken } = await createAuthenticatedUser("CUSTOMER", "ACTIVE", employeeUserId);
   const accountId = await createAccountWithEmployee(customerUserId, employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId, accountId); });
 
   const res = await httpRequest(
     "GET",
@@ -761,15 +797,16 @@ test("integration: empty account statement returns zero balances", async (t) => 
   assert.equal(body.data.summary.net_change, "0.00");
   assert.equal(body.data.items.length, 0);
   assert.equal(body.data.pagination.total_items, 0);
-
-  await cleanup(employeeUserId, customerUserId, accountId);
 });
 
 test("integration: inclusive from/to boundaries", async (t) => {
   const employeeUserId = await createEmployee();
+  t.after(async () => { await cleanup(employeeUserId); });
   await setFeesToZero(employeeUserId);
   const { userId: customerUserId, token: customerToken } = await createAuthenticatedUser("CUSTOMER", "ACTIVE", employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId); });
   const accountId = await createAccountWithEmployee(customerUserId, employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId, accountId); });
 
   await createDeposit({
     destinationAccountId: accountId,
@@ -800,15 +837,16 @@ test("integration: inclusive from/to boundaries", async (t) => {
   const body = res.body as { data: { items: unknown[]; summary: { closing_balance: string } } };
   assert.equal(body.data.items.length, 2);
   assert.equal(body.data.summary.closing_balance, "1100.00");
-
-  await cleanup(employeeUserId, customerUserId, accountId);
 });
 
 test("integration: page 2 running balance includes page 1 deltas", async (t) => {
   const employeeUserId = await createEmployee();
+  t.after(async () => { await cleanup(employeeUserId); });
   await setFeesToZero(employeeUserId);
   const { userId: customerUserId, token: customerToken } = await createAuthenticatedUser("CUSTOMER", "ACTIVE", employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId); });
   const accountId = await createAccountWithEmployee(customerUserId, employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId, accountId); });
 
   const deposits = [];
   for (let i = 0; i < 3; i++) {
@@ -860,15 +898,16 @@ test("integration: page 2 running balance includes page 1 deltas", async (t) => 
 
   // Page 2 item (oldest deposit) running balance = opening (1000) + its own delta (100) = 1100
   assert.equal(page2.data.items[0].running_balance, "1100.00");
-
-  await cleanup(employeeUserId, customerUserId, accountId);
 });
 
 test("integration: running balance same for asc and desc", async (t) => {
   const employeeUserId = await createEmployee();
+  t.after(async () => { await cleanup(employeeUserId); });
   await setFeesToZero(employeeUserId);
   const { userId: customerUserId, token: customerToken } = await createAuthenticatedUser("CUSTOMER", "ACTIVE", employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId); });
   const accountId = await createAccountWithEmployee(customerUserId, employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId, accountId); });
 
   await createDeposit({
     destinationAccountId: accountId,
@@ -919,15 +958,16 @@ test("integration: running balance same for asc and desc", async (t) => {
   for (const [key, value] of ascByDesc) {
     assert.equal(descByDesc.get(key), value, `Running balance mismatch for ${key} between asc and desc`);
   }
-
-  await cleanup(employeeUserId, customerUserId, accountId);
 });
 
 test("integration: filtered items leave balances unchanged", async (t) => {
   const employeeUserId = await createEmployee();
+  t.after(async () => { await cleanup(employeeUserId); });
   await setFeesToZero(employeeUserId);
   const { userId: customerUserId, token: customerToken } = await createAuthenticatedUser("CUSTOMER", "ACTIVE", employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId); });
   const accountId = await createAccountWithEmployee(customerUserId, employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId, accountId); });
 
   await createDeposit({
     destinationAccountId: accountId,
@@ -971,15 +1011,16 @@ test("integration: filtered items leave balances unchanged", async (t) => {
   // Only deposit items returned
   assert.equal(filtered.data.items.length, 1);
   assert.equal(all.data.items.length, 2);
-
-  await cleanup(employeeUserId, customerUserId, accountId);
 });
 
 test("integration: reversal accounting and summary", async (t) => {
   const employeeUserId = await createEmployee();
+  t.after(async () => { await cleanup(employeeUserId); });
   await setFeesToZero(employeeUserId);
   const { userId: customerUserId, token: customerToken } = await createAuthenticatedUser("CUSTOMER", "ACTIVE", employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId); });
   const accountId = await createAccountWithEmployee(customerUserId, employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId, accountId); });
 
   const depositResult = await createDeposit({
     destinationAccountId: accountId,
@@ -1033,15 +1074,16 @@ test("integration: reversal accounting and summary", async (t) => {
   assert.ok(reversalBucket, "Should have REVERSAL summary bucket");
   assert.equal(depositBucket.total_credit, "500.00");
   assert.equal(reversalBucket.total_debit, "500.00");
-
-  await cleanup(employeeUserId, customerUserId, accountId);
 });
 
 test("integration: running balance includes filtered-out transactions", async (t) => {
   const employeeUserId = await createEmployee();
+  t.after(async () => { await cleanup(employeeUserId); });
   await setFeesToZero(employeeUserId);
   const { userId: customerUserId, token: customerToken } = await createAuthenticatedUser("CUSTOMER", "ACTIVE", employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId); });
   const accountId = await createAccountWithEmployee(customerUserId, employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId, accountId); });
 
   // Withdrawal of 200.00 on 2026-01-10 — hidden when filtering by DEPOSIT only
   const withdrawalResult = await createWithdrawal({
@@ -1092,15 +1134,16 @@ test("integration: running balance includes filtered-out transactions", async (t
 
   // Closing balance must also include the filtered-out withdrawal: 1000 - 200 + 500 = 1300.00
   assert.equal(body.data.summary.closing_balance, "1300.00");
-
-  await cleanup(employeeUserId, customerUserId, accountId);
 });
 
 test("integration: closing balance reconciles with bank_accounts.balance", async (t) => {
   const employeeUserId = await createEmployee();
+  t.after(async () => { await cleanup(employeeUserId); });
   await setFeesToZero(employeeUserId);
   const { userId: customerUserId, token: customerToken } = await createAuthenticatedUser("CUSTOMER", "ACTIVE", employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId); });
   const accountId = await createAccountWithEmployee(customerUserId, employeeUserId);
+  t.after(async () => { await cleanup(employeeUserId, customerUserId, accountId); });
 
   await createDeposit({
     destinationAccountId: accountId,
@@ -1136,6 +1179,4 @@ test("integration: closing balance reconciles with bank_accounts.balance", async
     [accountId],
   );
   assert.equal(acctResult.rows[0].balance, "1175.00");
-
-  await cleanup(employeeUserId, customerUserId, accountId);
 });

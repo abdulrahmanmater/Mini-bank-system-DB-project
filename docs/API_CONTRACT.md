@@ -1973,6 +1973,107 @@ Dedicated module `src/routes/employees.routes.ts` mounted at `/api/employees` (`
 
 ---
 
+## C-28 GET /api/audit-logs (Phase 13A, implemented; read-only)
+
+### A. Endpoint Information
+
+- **Method/URL:** `GET /api/audit-logs`
+- **Description:** Paginated, filterable, read-only explorer of existing `audit_logs` records. Actor identity is resolved from the authenticated JWT (`users.user_id`); it is never trusted from client input.
+- **Auth:** Yes (`Authorization: Bearer <access_token>`).
+- **Authorization:** `ADMIN` only (`EMPLOYEE`/`CUSTOMER` forbidden with `403`; unauthenticated requests return `401`).
+- **Status:** Implemented in code; verified against a disposable PostgreSQL copy (integration tests pass); the live project database was not modified.
+- **Status codes:** 200, 400, 401, 403, 500.
+
+### B. Request
+
+Headers: `Authorization: Bearer <token>`
+
+Query params (all optional):
+
+| Param | Type | Notes |
+|---|---|---|
+| `actor_user_id` | string BIGINT | Positive PostgreSQL BIGINT string within BIGINT range; matches `audit_logs.user_id` (nullable). Invalid format returns `400`. |
+| `action` | string | `audit_logs.action` (`varchar(100)`). Max 100 chars; no DB-enforced enum. Invalid/overflow returns `400`. |
+| `entity_type` | enum | `audit_entity_type` DB enum: `USERS` \| `CUSTOMERS` \| `EMPLOYEES` \| `BANK_ACCOUNTS` \| `TRANSACTIONS` \| `FEES` \| `TRANSACTION_LIMITS`. Invalid value returns `400`. |
+| `entity_id` | string BIGINT | Positive PostgreSQL BIGINT string within BIGINT range; matches `audit_logs.entity_id` (nullable). Invalid format returns `400`. |
+| `from` | ISO 8601 datetime with timezone offset | `audit_logs.created_at >= from` (inclusive). Naive datetimes rejected with `400`. |
+| `to` | ISO 8601 datetime with timezone offset | `audit_logs.created_at <= to` (inclusive). `from > to` returns `400`. |
+| `page` | int | default `1`, minimum `1` |
+| `page_size` | int | default `20`, range `1..100` |
+| `sort` | string | `created_at` only (default); any other value returns `400`. |
+| `order` | string | `desc` (default) \| `asc` |
+
+All filters are optional and combined with `AND`. Boundaries are inclusive.
+
+### C. Successful Response (200)
+
+```json
+{
+  "status": "success",
+  "data": {
+    "items": [
+      {
+        "audit_log_id": "42",
+        "actor_user_id": "10",
+        "actor_name": "John Doe",
+        "actor_role": "ADMIN",
+        "action": "ACCOUNT_OPENED",
+        "entity_type": "BANK_ACCOUNTS",
+        "entity_id": "55",
+        "details": {
+          "account_id": "55",
+          "account_number": "1234567890123456",
+          "customer_id": "123",
+          "account_type_id": "1",
+          "account_type_name": "SAVINGS",
+          "opened_by_employee_id": "10",
+          "initial_status": "ACTIVE",
+          "initial_balance": "0.00",
+          "opened_at": "2026-12-15T11:10:00.000Z"
+        },
+        "created_at": "2026-12-15T11:10:00.000Z"
+      }
+    ],
+    "pagination": {
+      "page": 1,
+      "page_size": 20,
+      "total_items": 1,
+      "total_pages": 1
+    }
+  }
+}
+```
+
+Notes:
+- `audit_log_id`, `actor_user_id`, and `entity_id` are PostgreSQL BIGINT values represented as JSON strings (project convention; avoids JS integer precision loss). `actor_user_id` and `entity_id` are `null` when the audit record has no associated user/entity.
+- `actor_name` and `actor_role` come from `users` via `LEFT JOIN` on `audit_logs.user_id = users.user_id`; both are `null` for records with a null `user_id`.
+- `details` is the stored `jsonb` returned as-is, with no normalization or restructuring. Existing `audit_logs.details` never contain passwords, password hashes, JWTs, session token hashes, or other secrets (verified at implementation), so no sanitization is applied.
+- `created_at` is ISO 8601 UTC.
+- Sorting is deterministic: `created_at` then `audit_log_id`, both in the selected direction (default `created_at DESC, audit_log_id DESC`), so pagination remains stable when multiple records share a timestamp.
+- `total_pages` is `0` when `total_items` is `0`.
+- Count and page queries run separately without a shared snapshot (existing list-endpoint convention).
+
+### D. Errors
+
+- 400 invalid filters (bad `actor_user_id`/`entity_id` BIGINT format or overflow, `action` over 100 chars, invalid `entity_type` enum, `from`/`to` missing a timezone offset or malformed, `from > to`, out-of-range `page`/`page_size`, unsupported `sort`).
+- 401 missing/invalid/expired JWT or DB session (via `auth` middleware).
+- 403 role is not `ADMIN` (`EMPLOYEE`/`CUSTOMER` forbidden).
+- 500 internal server error.
+
+### E. Business Rules
+
+- `ADMIN`-only authorization; actor identity resolved from verified JWT `id`, never client-supplied.
+- Filter predicates are identical between the count and page queries so `total_items` always matches the filtered set.
+- Read-only: no writes, no locks, no transaction. Does not modify `audit_logs` or any other table.
+- `details` JSONB is exposed as stored; callers should treat it as an opaque audit payload and not depend on undocumented field shapes.
+
+### F. Database Impact
+
+- Reads: `audit_logs` LEFT JOIN `users` (count + page queries). Indexes used: `ix_audit_logs_user_id` (actor filter), `ix_audit_logs_entity` (entity_type/entity_id filter), `ix_audit_logs_created_at` (date-range filter). No index on `action` exists; action-only filters scan matched rows.
+- Writes: none. Transaction/locking: none (read-only).
+
+---
+
 ## 4. Proposed Contracts for Selected Additional Endpoints (summary)
 
 ### A-01 POST /api/transactions/:transaction_id/reversal (Implemented in code — see C-17)
@@ -2088,3 +2189,97 @@ Dedicated module `src/routes/employees.routes.ts` mounted at `/api/employees` (`
 - Reversal (implemented in code, C-17): EMPLOYEE-only full reversal, at most once, of COMPLETED DEPOSIT/WITHDRAWAL/TRANSFER (never a REVERSAL); separate `REVERSAL` transaction referencing the original (`reference_transaction_id`) with swapped accounts, copied original `amount`/`fee_amount` (fee refunded; configured REVERSAL fee must be 0), its own mirrored journal entry (original fee refunded, zero-fee lines omitted), original financial fields/journal/`completed_at` unchanged with only status → `REVERSED`, all atomic with ordered locks and explicit idempotency/unique-violation recovery.
 - Daily transfer limit (50,000.00 EGP) basis is implemented in code: the sender's total debit (`amount + fee_amount`) of `COMPLETED` transfers for the Africa/Cairo day (see C-14); a reversed transfer therefore stops counting once `REVERSED`, and reversals themselves are not limit-checked.
 - `sessions.last_activity_at`, `users.updated_at`, and audit/failed-attempt writes have no automatic DB trigger behavior; service logic must define writes where approved (customer approval audit insertion is explicit in repository code).
+
+## 7. Reports — GET /api/reports/employee-activity
+
+### 7.1 Endpoint Information
+
+- **Method/URL:** `GET /api/reports/employee-activity`
+- **Description:** Employee activity summary: one row per employee with total activity, per-action counts, and first/last activity timestamps within a date range.
+- **Auth:** Yes (`Authorization: Bearer <access_token>`).
+- **Authorization:** ADMIN only (implemented; EMPLOYEE and CUSTOMER receive `403`; unauthenticated receives `401`).
+- **Status:** Implemented (Phase 13B.1).
+- **Status codes:** 200, 400, 401, 403, 500.
+
+### 7.2 Request
+
+Query params (all optional unless noted; validated via Zod):
+
+| Param | Type | Required | Default | Notes |
+|---|---|---|---|---|
+| `from` | ISO 8601 datetime with offset | yes | — | Inclusive lower bound of the activity window |
+| `to` | ISO 8601 datetime with offset | yes | — | Exclusive upper bound; must be strictly greater than `from` |
+| `employee_id` | string (BIGINT) | no | — | Positive BIGINT decimal string; filters to one employee |
+| `page` | int | no | 1 | Minimum 1 |
+| `page_size` | int | no | 20 | Range 1–100 |
+| `sort` | string enum | no | `total_activity` | `total_activity`, `employee_id`, `employee_number`, `employee_name`, `employee_role`, `employee_status`, `first_activity_at`, `last_activity_at` |
+| `order` | string enum | no | `desc` | `asc` or `desc` |
+
+### 7.3 Successful Response (200)
+
+```json
+{
+  "status": "success",
+  "data": {
+    "items": [
+      {
+        "employee_id": "42",
+        "employee_number": "EMP-001",
+        "employee_name": "Jane Doe",
+        "employee_role": "EMPLOYEE",
+        "employee_status": "ACTIVE",
+        "total_activity": "6",
+        "counts_by_action": {
+          "CUSTOMER_APPROVED": "2",
+          "CUSTOMER_REJECTED": "0",
+          "CUSTOMER_SUSPENDED": "0",
+          "CUSTOMER_REACTIVATED": "0",
+          "ACCOUNT_OPENED": "0",
+          "ACCOUNT_FROZEN": "0",
+          "ACCOUNT_ACTIVATED": "0",
+          "ACCOUNT_CLOSED": "0",
+          "DEPOSIT_COMPLETED": "3",
+          "WITHDRAWAL_COMPLETED": "0",
+          "TRANSACTION_REVERSED": "0",
+          "EMPLOYEE_CREATED": "0",
+          "EMPLOYEE_UPDATED": "1",
+          "EMPLOYEE_SUSPENDED": "0",
+          "EMPLOYEE_REACTIVATED": "0"
+        },
+        "first_activity_at": "2026-12-15T08:00:00.000Z",
+        "last_activity_at": "2026-12-15T17:30:00.000Z"
+      }
+    ],
+    "pagination": {
+      "page": 1,
+      "page_size": 20,
+      "total_items": 2,
+      "total_pages": 1
+    }
+  }
+}
+```
+
+### 7.4 Errors
+
+- 400 invalid query (missing/invalid `from`/`to`, `from >= to`, invalid `employee_id`, invalid `page`/`page_size`, unsupported `sort`).
+- 401 unauthorized (missing/invalid/expired JWT or DB session).
+- 403 forbidden (EMPLOYEE or CUSTOMER role).
+- 500 internal server error.
+
+### 7.5 Business Rules
+
+- One row per employee, including employees with zero activity during the selected period (`LEFT JOIN` from `employees`).
+- Actors are identified through `audit_logs.user_id` joined to `employees.user_id`; only the 15 employee-initiated actions are counted. Customer-initiated `TRANSFER_COMPLETED` records are excluded, as are records with a NULL `user_id`.
+- Employees are not filtered by their current `ACTIVE`/`SUSPENDED` status; historical activity remains visible.
+- Date interval is half-open: `created_at >= from AND created_at < to`. Callers supply explicit instants (e.g. a Cairo day as `2026-12-15T00:00:00+02:00` to `2026-12-16T00:00:00+02:00`); the query does not depend on the PostgreSQL session timezone.
+- `total_activity` equals the sum of the 15 per-action counts; every count is `"0"` for a zero-activity employee.
+- `first_activity_at`/`last_activity_at` preserve the actual `timestamptz` values (ISO 8601 UTC) and are `null` when the employee has no activity in the period.
+- BIGINT identifiers and aggregate counts are returned as strings to avoid JavaScript precision loss.
+- Count and data queries run separately (no shared transaction snapshot); concurrent activity may cause minor inconsistency between `total_items` and the page.
+
+### 7.6 Database Impact
+
+- Reads: `employees`, `users`, `audit_logs` (parameterized SQL; aggregation in PostgreSQL via `COUNT(...) FILTER (WHERE ...)`, `MIN`, `MAX`).
+- Writes: none.
+- Transaction: none (count and page queries are separate).

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "crypto";
 import { createServer } from "node:http";
 import http from "node:http";
-import { Pool } from "pg";
+import { Pool, PoolClient } from "pg";
 
 // Point the pg pool at the disposable test database BEFORE importing
 // modules that create the pool (dotenv loads .env, but process.env
@@ -120,41 +120,63 @@ async function createAccountWithEmployee(customerUserId: string, employeeUserId:
 }
 
 async function cleanup(employeeUserId: string, customerUserId?: string, accountId?: string): Promise<void> {
-  const client = await pool.connect();
+  let client: PoolClient | undefined;
   try {
-    await client.query("BEGIN");
+    client = await pool.connect();
+    const errors: Error[] = [];
+    const deletions: Array<Promise<unknown>> = [];
 
     if (accountId) {
-      await client.query(`DELETE FROM failed_attempts WHERE account_id = $1::bigint`, [accountId]);
-      await client.query(`DELETE FROM journal_entry_lines WHERE journal_entry_id IN (SELECT je.journal_entry_id FROM journal_entries je JOIN transactions t ON je.transaction_id = t.transaction_id WHERE t.source_account_id = $1::bigint OR t.destination_account_id = $1::bigint)`, [accountId]);
-      await client.query(`DELETE FROM journal_entries WHERE transaction_id IN (SELECT transaction_id FROM transactions WHERE source_account_id = $1::bigint OR destination_account_id = $1::bigint)`, [accountId]);
-      await client.query(`DELETE FROM transactions WHERE source_account_id = $1::bigint OR destination_account_id = $1::bigint`, [accountId]);
-      await client.query(`DELETE FROM bank_accounts WHERE account_id = $1::bigint`, [accountId]);
+      deletions.push(client.query(`DELETE FROM failed_attempts WHERE account_id = $1::bigint`, [accountId]));
+      deletions.push(client.query(`DELETE FROM journal_entry_lines WHERE journal_entry_id IN (SELECT je.journal_entry_id FROM journal_entries je JOIN transactions t ON je.transaction_id = t.transaction_id WHERE t.source_account_id = $1::bigint OR t.destination_account_id = $1::bigint)`, [accountId]));
+      deletions.push(client.query(`DELETE FROM journal_entries WHERE transaction_id IN (SELECT transaction_id FROM transactions WHERE source_account_id = $1::bigint OR destination_account_id = $1::bigint)`, [accountId]));
+      deletions.push(client.query(`DELETE FROM transactions WHERE source_account_id = $1::bigint OR destination_account_id = $1::bigint`, [accountId]));
+      deletions.push(client.query(`DELETE FROM bank_accounts WHERE account_id = $1::bigint`, [accountId]));
     }
 
     const userIds = customerUserId ? [employeeUserId, customerUserId] : [employeeUserId];
-    await client.query(`DELETE FROM audit_logs WHERE user_id = ANY($1::bigint[]) OR entity_id = ANY($1::bigint[])`, [userIds]);
-    await client.query(`DELETE FROM sessions WHERE user_id = ANY($1::bigint[])`, [userIds]);
-    if (customerUserId) {
-      await client.query(`DELETE FROM bank_accounts WHERE customer_id = $1::bigint`, [customerUserId]);
-    }
+    deletions.push(client.query(`DELETE FROM audit_logs WHERE user_id = ANY($1::bigint[]) OR entity_id = ANY($1::bigint[])`, [userIds]));
+    deletions.push(client.query(`DELETE FROM sessions WHERE user_id = ANY($1::bigint[])`, [userIds]));
 
-    await client.query("COMMIT");
-  } catch (err) {
-    await client.query("ROLLBACK");
-    throw err;
+    if (customerUserId) {
+      deletions.push(client.query(`DELETE FROM bank_accounts WHERE customer_id = $1::bigint`, [customerUserId]));
+      deletions.push(client.query(`DELETE FROM customers WHERE user_id = $1::bigint`, [customerUserId]));
+    }
+    deletions.push(client.query(`DELETE FROM fees WHERE updated_by_employee_id = ANY($1::bigint[])`, [userIds]));
+    deletions.push(client.query(`DELETE FROM employees WHERE user_id = ANY($1::bigint[])`, [userIds]));
+    deletions.push(client.query(`DELETE FROM users WHERE user_id = ANY($1::bigint[])`, [userIds]));
+
+    for (const deletion of deletions) {
+      try {
+        await deletion;
+      } catch (err) {
+        errors.push(err instanceof Error ? err : new Error(String(err)));
+      }
+    }
+    if (errors.length > 0) {
+      throw new AggregateError(errors, `cleanup failed for employee ${employeeUserId}`);
+    }
   } finally {
-    client.release();
+    if (client) await client.release();
   }
 }
 
 test("integration: EMPLOYEE can suspend a customer", async (t) => {
-  const employeeUserId = await createEmployee();
-  const customerUserId = await createCustomer("APPROVED", "ACTIVE", employeeUserId);
+  let employeeUserId: string | undefined;
+  let customerUserId: string | undefined;
+  t.after(async () => {
+    if (employeeUserId && customerUserId) await cleanup(employeeUserId, customerUserId);
+    else if (employeeUserId) await cleanup(employeeUserId);
+  });
+
+  employeeUserId = await createEmployee();
+  customerUserId = await createCustomer("APPROVED", "ACTIVE", employeeUserId);
+  const empId = employeeUserId!;
+  const custId = customerUserId!;
 
   const result = await updateCustomerStatus({
-    customerId: customerUserId,
-    actorUserId: employeeUserId,
+    customerId: custId,
+    actorUserId: empId,
     status: "SUSPENDED",
     reason: "Fraud investigation",
   });
@@ -164,14 +186,14 @@ test("integration: EMPLOYEE can suspend a customer", async (t) => {
   // Verify DB state
   const userResult = await pool.query<{ status: string }>(
     `SELECT status FROM users WHERE user_id = $1::bigint`,
-    [customerUserId]
+    [custId]
   );
   assert.equal(userResult.rows[0].status, "SUSPENDED");
 
   // Verify session deleted
   const sessionResult = await pool.query(
     `SELECT count(*) AS cnt FROM sessions WHERE user_id = $1::bigint`,
-    [customerUserId]
+    [custId]
   );
   assert.equal(parseInt(sessionResult.rows[0].cnt, 10), 0);
 
@@ -183,35 +205,42 @@ test("integration: EMPLOYEE can suspend a customer", async (t) => {
       WHERE entity_id = $1::bigint AND entity_type = 'CUSTOMERS'
       ORDER BY created_at DESC LIMIT 1
     `,
-    [customerUserId]
+    [custId]
   );
   assert.equal(auditResult.rows.length, 1);
   assert.equal(auditResult.rows[0].action, "CUSTOMER_SUSPENDED");
   assert.equal(auditResult.rows[0].entity_type, "CUSTOMERS");
-  assert.equal(auditResult.rows[0].entity_id, customerUserId);
-  assert.equal(auditResult.rows[0].user_id, employeeUserId);
+  assert.equal(auditResult.rows[0].entity_id, custId);
+  assert.equal(auditResult.rows[0].user_id, empId);
   const details = auditResult.rows[0].details as Record<string, unknown>;
   assert.equal(details.reason, "Fraud investigation");
   assert.equal(details.previous_status, "ACTIVE");
   assert.equal(details.new_status, "SUSPENDED");
-
-  await cleanup(employeeUserId, customerUserId);
 });
 
 test("integration: EMPLOYEE can reactivate a suspended customer", async (t) => {
-  const employeeUserId = await createEmployee();
-  const customerUserId = await createCustomer("APPROVED", "SUSPENDED", employeeUserId);
+  let employeeUserId: string | undefined;
+  let customerUserId: string | undefined;
+  t.after(async () => {
+    if (employeeUserId && customerUserId) await cleanup(employeeUserId, customerUserId);
+    else if (employeeUserId) await cleanup(employeeUserId);
+  });
+
+  employeeUserId = await createEmployee();
+  customerUserId = await createCustomer("APPROVED", "SUSPENDED", employeeUserId);
+  const empId = employeeUserId!;
+  const custId = customerUserId!;
 
   // Verify zero sessions exist before reactivation (suspended customers have no sessions)
   const beforeSessionCount = await pool.query(
     `SELECT count(*) AS cnt FROM sessions WHERE user_id = $1::bigint`,
-    [customerUserId]
+    [custId]
   );
   assert.equal(parseInt(beforeSessionCount.rows[0].cnt, 10), 0);
 
   const result = await updateCustomerStatus({
-    customerId: customerUserId,
-    actorUserId: employeeUserId,
+    customerId: custId,
+    actorUserId: empId,
     status: "ACTIVE",
   });
 
@@ -220,57 +249,64 @@ test("integration: EMPLOYEE can reactivate a suspended customer", async (t) => {
   // Verify DB state
   const userResult = await pool.query<{ status: string }>(
     `SELECT status FROM users WHERE user_id = $1::bigint`,
-    [customerUserId]
+    [custId]
   );
   assert.equal(userResult.rows[0].status, "ACTIVE");
 
   // Verify reactivation does NOT create a session
   const afterSessionCount = await pool.query(
     `SELECT count(*) AS cnt FROM sessions WHERE user_id = $1::bigint`,
-    [customerUserId]
+    [custId]
   );
   assert.equal(parseInt(afterSessionCount.rows[0].cnt, 10), 0);
 
   // Verify audit record
   const auditResult = await pool.query(
     `SELECT action FROM audit_logs WHERE entity_id = $1::bigint AND entity_type = 'CUSTOMERS' ORDER BY created_at DESC LIMIT 1`,
-    [customerUserId]
+    [custId]
   );
   assert.equal(auditResult.rows[0].action, "CUSTOMER_REACTIVATED");
 
   // Verify approval_status unchanged
   const customerResult = await pool.query<{ approval_status: string }>(
     `SELECT approval_status FROM customers WHERE user_id = $1::bigint`,
-    [customerUserId]
+    [custId]
   );
   assert.equal(customerResult.rows[0].approval_status, "APPROVED");
-
-  await cleanup(employeeUserId, customerUserId);
 });
 
 test("integration: re-suspension after reactivation is allowed", async (t) => {
-  const employeeUserId = await createEmployee();
-  const customerUserId = await createCustomer("APPROVED", "ACTIVE", employeeUserId);
+  let employeeUserId: string | undefined;
+  let customerUserId: string | undefined;
+  t.after(async () => {
+    if (employeeUserId && customerUserId) await cleanup(employeeUserId, customerUserId);
+    else if (employeeUserId) await cleanup(employeeUserId);
+  });
+
+  employeeUserId = await createEmployee();
+  customerUserId = await createCustomer("APPROVED", "ACTIVE", employeeUserId);
+  const empId = employeeUserId!;
+  const custId = customerUserId!;
 
   // First suspension
   await updateCustomerStatus({
-    customerId: customerUserId,
-    actorUserId: employeeUserId,
+    customerId: custId,
+    actorUserId: empId,
     status: "SUSPENDED",
     reason: "First suspension",
   });
 
   // Reactivation
   await updateCustomerStatus({
-    customerId: customerUserId,
-    actorUserId: employeeUserId,
+    customerId: custId,
+    actorUserId: empId,
     status: "ACTIVE",
   });
 
   // Re-suspension
   const result = await updateCustomerStatus({
-    customerId: customerUserId,
-    actorUserId: employeeUserId,
+    customerId: custId,
+    actorUserId: empId,
     status: "SUSPENDED",
     reason: "Second suspension",
   });
@@ -279,21 +315,28 @@ test("integration: re-suspension after reactivation is allowed", async (t) => {
 
   const userResult = await pool.query<{ status: string }>(
     `SELECT status FROM users WHERE user_id = $1::bigint`,
-    [customerUserId]
+    [custId]
   );
   assert.equal(userResult.rows[0].status, "SUSPENDED");
-
-  await cleanup(employeeUserId, customerUserId);
 });
 
 test("integration: same-status transition returns 409", async (t) => {
-  const employeeUserId = await createEmployee();
-  const customerUserId = await createCustomer("APPROVED", "ACTIVE", employeeUserId);
+  let employeeUserId: string | undefined;
+  let customerUserId: string | undefined;
+  t.after(async () => {
+    if (employeeUserId && customerUserId) await cleanup(employeeUserId, customerUserId);
+    else if (employeeUserId) await cleanup(employeeUserId);
+  });
+
+  employeeUserId = await createEmployee();
+  customerUserId = await createCustomer("APPROVED", "ACTIVE", employeeUserId);
+  const empId = employeeUserId!;
+  const custId = customerUserId!;
 
   // Suspend first
   await updateCustomerStatus({
-    customerId: customerUserId,
-    actorUserId: employeeUserId,
+    customerId: custId,
+    actorUserId: empId,
     status: "SUSPENDED",
     reason: "Initial suspension",
   });
@@ -302,8 +345,8 @@ test("integration: same-status transition returns 409", async (t) => {
   let threw = false;
   try {
     await updateCustomerStatus({
-      customerId: customerUserId,
-      actorUserId: employeeUserId,
+      customerId: custId,
+      actorUserId: empId,
       status: "SUSPENDED",
       reason: "Duplicate suspension",
     });
@@ -316,8 +359,8 @@ test("integration: same-status transition returns 409", async (t) => {
 
   // Reactivate
   await updateCustomerStatus({
-    customerId: customerUserId,
-    actorUserId: employeeUserId,
+    customerId: custId,
+    actorUserId: empId,
     status: "ACTIVE",
   });
 
@@ -325,8 +368,8 @@ test("integration: same-status transition returns 409", async (t) => {
   threw = false;
   try {
     await updateCustomerStatus({
-      customerId: customerUserId,
-      actorUserId: employeeUserId,
+      customerId: custId,
+      actorUserId: empId,
       status: "ACTIVE",
     });
   } catch (error) {
@@ -334,18 +377,22 @@ test("integration: same-status transition returns 409", async (t) => {
     assert.equal((error as { statusCode?: number }).statusCode, 409);
   }
   assert.equal(threw, true, "Expected ConflictError for same-status reactivation");
-
-  await cleanup(employeeUserId, customerUserId);
 });
 
 test("integration: missing/non-customer target returns 404", async (t) => {
-  const employeeUserId = await createEmployee();
+  let employeeUserId: string | undefined;
+  t.after(async () => {
+    if (employeeUserId) await cleanup(employeeUserId);
+  });
+
+  employeeUserId = await createEmployee();
+  const empId = employeeUserId!;
 
   let threw = false;
   try {
     await updateCustomerStatus({
       customerId: "999999999999999999",
-      actorUserId: employeeUserId,
+      actorUserId: empId,
       status: "SUSPENDED",
       reason: "No such customer",
     });
@@ -354,17 +401,24 @@ test("integration: missing/non-customer target returns 404", async (t) => {
     assert.equal((error as { statusCode?: number }).statusCode, 404);
   }
   assert.equal(threw, true, "Expected NotFoundError for non-customer target");
-
-  await cleanup(employeeUserId);
 });
 
 test("integration: PENDING customer can be suspended", async (t) => {
-  const employeeUserId = await createEmployee();
-  const customerUserId = await createCustomer("PENDING", "ACTIVE");
+  let employeeUserId: string | undefined;
+  let customerUserId: string | undefined;
+  t.after(async () => {
+    if (employeeUserId && customerUserId) await cleanup(employeeUserId, customerUserId);
+    else if (employeeUserId) await cleanup(employeeUserId);
+  });
+
+  employeeUserId = await createEmployee();
+  customerUserId = await createCustomer("PENDING", "ACTIVE");
+  const empId = employeeUserId!;
+  const custId = customerUserId!;
 
   const result = await updateCustomerStatus({
-    customerId: customerUserId,
-    actorUserId: employeeUserId,
+    customerId: custId,
+    actorUserId: empId,
     status: "SUSPENDED",
     reason: "Pending review",
   });
@@ -374,20 +428,27 @@ test("integration: PENDING customer can be suspended", async (t) => {
   // Verify approval_status unchanged
   const customerResult = await pool.query<{ approval_status: string }>(
     `SELECT approval_status FROM customers WHERE user_id = $1::bigint`,
-    [customerUserId]
+    [custId]
   );
   assert.equal(customerResult.rows[0].approval_status, "PENDING");
-
-  await cleanup(employeeUserId, customerUserId);
 });
 
 test("integration: REJECTED customer can be suspended", async (t) => {
-  const employeeUserId = await createEmployee();
-  const customerUserId = await createCustomer("REJECTED", "ACTIVE", employeeUserId);
+  let employeeUserId: string | undefined;
+  let customerUserId: string | undefined;
+  t.after(async () => {
+    if (employeeUserId && customerUserId) await cleanup(employeeUserId, customerUserId);
+    else if (employeeUserId) await cleanup(employeeUserId);
+  });
+
+  employeeUserId = await createEmployee();
+  customerUserId = await createCustomer("REJECTED", "ACTIVE", employeeUserId);
+  const empId = employeeUserId!;
+  const custId = customerUserId!;
 
   const result = await updateCustomerStatus({
-    customerId: customerUserId,
-    actorUserId: employeeUserId,
+    customerId: custId,
+    actorUserId: empId,
     status: "SUSPENDED",
     reason: "Rejected and suspended",
   });
@@ -396,20 +457,27 @@ test("integration: REJECTED customer can be suspended", async (t) => {
 
   const customerResult = await pool.query<{ approval_status: string }>(
     `SELECT approval_status FROM customers WHERE user_id = $1::bigint`,
-    [customerUserId]
+    [custId]
   );
   assert.equal(customerResult.rows[0].approval_status, "REJECTED");
-
-  await cleanup(employeeUserId, customerUserId);
 });
 
 test("integration: failed operation leaves no partial updates or audit records", async (t) => {
-  const employeeUserId = await createEmployee();
-  const customerUserId = await createCustomer("APPROVED", "ACTIVE", employeeUserId);
+  let employeeUserId: string | undefined;
+  let customerUserId: string | undefined;
+  t.after(async () => {
+    if (employeeUserId && customerUserId) await cleanup(employeeUserId, customerUserId);
+    else if (employeeUserId) await cleanup(employeeUserId);
+  });
+
+  employeeUserId = await createEmployee();
+  customerUserId = await createCustomer("APPROVED", "ACTIVE", employeeUserId);
+  const empId = employeeUserId!;
+  const custId = customerUserId!;
 
   const initialStatus = await pool.query<{ status: string }>(
     `SELECT status FROM users WHERE user_id = $1::bigint`,
-    [customerUserId]
+    [custId]
   );
   assert.equal(initialStatus.rows[0].status, "ACTIVE");
 
@@ -417,8 +485,8 @@ test("integration: failed operation leaves no partial updates or audit records",
   let threw = false;
   try {
     await updateCustomerStatus({
-      customerId: customerUserId,
-      actorUserId: employeeUserId,
+      customerId: custId,
+      actorUserId: empId,
       status: "ACTIVE",
     });
   } catch {
@@ -429,26 +497,31 @@ test("integration: failed operation leaves no partial updates or audit records",
   // Verify no status change
   const afterStatus = await pool.query<{ status: string }>(
     `SELECT status FROM users WHERE user_id = $1::bigint`,
-    [customerUserId]
+    [custId]
   );
   assert.equal(afterStatus.rows[0].status, "ACTIVE");
 
   // Verify no audit record was written for the failed attempt
   const auditCount = await pool.query(
     `SELECT count(*) AS cnt FROM audit_logs WHERE entity_id = $1::bigint AND entity_type = 'CUSTOMERS'`,
-    [customerUserId]
+    [custId]
   );
   assert.equal(parseInt(auditCount.rows[0].cnt, 10), 0);
-
-  await cleanup(employeeUserId, customerUserId);
 });
 
 test("integration: customer listing includes status and supports ACTIVE/SUSPENDED filter", async (t) => {
   const employeeUserId = await createEmployee();
+  let activeCustomer: string | undefined;
+  let suspendedCustomer: string | undefined;
+  t.after(async () => {
+    if (suspendedCustomer) await cleanup(employeeUserId, suspendedCustomer);
+    if (activeCustomer) await cleanup(employeeUserId, activeCustomer);
+    if (!suspendedCustomer && !activeCustomer) await cleanup(employeeUserId);
+  });
 
   // Create multiple customers with different statuses
-  const activeCustomer = await createCustomer("APPROVED", "ACTIVE", employeeUserId);
-  const suspendedCustomer = await createCustomer("APPROVED", "SUSPENDED", employeeUserId);
+  activeCustomer = await createCustomer("APPROVED", "ACTIVE", employeeUserId);
+  suspendedCustomer = await createCustomer("APPROVED", "SUSPENDED", employeeUserId);
 
   // List all customers (no filter)
   const allResult = await listCustomers({
@@ -507,16 +580,20 @@ test("integration: customer listing includes status and supports ACTIVE/SUSPENDE
     suspendedResult.items.length,
     "SUSPENDED filter: total_items should match items length"
   );
-
-  await cleanup(employeeUserId, activeCustomer);
-  await cleanup(employeeUserId, suspendedCustomer);
 });
 
 test("integration: existing approval_status filter and pagination still work", async (t) => {
   const employeeUserId = await createEmployee();
+  let pendingCustomer: string | undefined;
+  let approvedCustomer: string | undefined;
+  t.after(async () => {
+    if (approvedCustomer) await cleanup(employeeUserId, approvedCustomer);
+    if (pendingCustomer) await cleanup(employeeUserId, pendingCustomer);
+    if (!approvedCustomer && !pendingCustomer) await cleanup(employeeUserId);
+  });
 
-  const pendingCustomer = await createCustomer("PENDING", "ACTIVE");
-  const approvedCustomer = await createCustomer("APPROVED", "ACTIVE", employeeUserId);
+  pendingCustomer = await createCustomer("PENDING", "ACTIVE");
+  approvedCustomer = await createCustomer("APPROVED", "ACTIVE", employeeUserId);
 
   // Filter by approval_status
   const pendingResult = await listCustomers({
@@ -561,19 +638,25 @@ test("integration: existing approval_status filter and pagination still work", a
   });
   assert.equal(page1.items.length, 1);
   assert.equal(page1.pagination.page_size, 1);
-
-  await cleanup(employeeUserId, pendingCustomer);
-  await cleanup(employeeUserId, approvedCustomer);
 });
 
 test("integration: employee can review a suspended customer's approval", async (t) => {
-  const employeeUserId = await createEmployee();
-  const customerUserId = await createCustomer("PENDING", "SUSPENDED");
+  let employeeUserId: string | undefined;
+  let customerUserId: string | undefined;
+  t.after(async () => {
+    if (employeeUserId && customerUserId) await cleanup(employeeUserId, customerUserId);
+    else if (employeeUserId) await cleanup(employeeUserId);
+  });
+
+  employeeUserId = await createEmployee();
+  customerUserId = await createCustomer("PENDING", "SUSPENDED");
+  const empId = employeeUserId!;
+  const custId = customerUserId!;
 
   // Suspended PENDING customer can still be reviewed
   const result = await reviewCustomer({
-    customerId: customerUserId,
-    employeeUserId,
+    customerId: custId,
+    employeeUserId: empId,
     approvalStatus: "APPROVED",
   });
 
@@ -582,16 +665,19 @@ test("integration: employee can review a suspended customer's approval", async (
   // Verify user is still suspended
   const userResult = await pool.query<{ status: string }>(
     `SELECT status FROM users WHERE user_id = $1::bigint`,
-    [customerUserId]
+    [custId]
   );
   assert.equal(userResult.rows[0].status, "SUSPENDED");
-
-  await cleanup(employeeUserId, customerUserId);
 });
 
 test("integration: employee can deposit into ACTIVE account of suspended APPROVED customer", async (t) => {
   const employeeUserId = await createEmployee();
   const customerUserId = await createCustomer("APPROVED", "SUSPENDED", employeeUserId);
+  let accountId: string | undefined;
+  t.after(async () => {
+    if (accountId) await cleanup(employeeUserId, customerUserId, accountId);
+    else await cleanup(employeeUserId, customerUserId);
+  });
 
   // Insert deposit fee (0.00) referencing the test employee
   const depositType = await pool.query<{ transaction_type_id: string }>(
@@ -604,7 +690,7 @@ test("integration: employee can deposit into ACTIVE account of suspended APPROVE
     [depositType.rows[0].transaction_type_id, employeeUserId]
   );
 
-  const accountId = await createAccountWithEmployee(customerUserId, employeeUserId);
+  accountId = await createAccountWithEmployee(customerUserId, employeeUserId);
 
   // Verify account exists and is ACTIVE
   const accountResult = await pool.query<{ status: string; balance: string }>(
@@ -630,15 +716,18 @@ test("integration: employee can deposit into ACTIVE account of suspended APPROVE
     [accountId]
   );
   assert.equal(afterResult.rows[0].balance, "1500.00");
-
-  await cleanup(employeeUserId, customerUserId, accountId);
 });
 
 test("integration: suspension does not alter account balances or financial records", async (t) => {
   const employeeUserId = await createEmployee();
   const customerUserId = await createCustomer("APPROVED", "ACTIVE", employeeUserId);
+  let accountId: string | undefined;
+  t.after(async () => {
+    if (accountId) await cleanup(employeeUserId, customerUserId, accountId);
+    else await cleanup(employeeUserId, customerUserId);
+  });
 
-  const accountId = await createAccountWithEmployee(customerUserId, employeeUserId);
+  accountId = await createAccountWithEmployee(customerUserId, employeeUserId);
 
   // Record initial balance
   const beforeResult = await pool.query<{ balance: string }>(
@@ -668,18 +757,24 @@ test("integration: suspension does not alter account balances or financial recor
     [accountId]
   );
   assert.equal(accountStatusResult.rows[0].status, "ACTIVE");
-
-  await cleanup(employeeUserId, customerUserId, accountId);
-  await pool.query(`DELETE FROM bank_accounts WHERE account_id = $1::bigint`, [accountId]);
 });
 
 test("integration: audit records contain correct actor, entity, and reason", async (t) => {
-  const employeeUserId = await createEmployee();
-  const customerUserId = await createCustomer("APPROVED", "ACTIVE", employeeUserId);
+  let employeeUserId: string | undefined;
+  let customerUserId: string | undefined;
+  t.after(async () => {
+    if (employeeUserId && customerUserId) await cleanup(employeeUserId, customerUserId);
+    else if (employeeUserId) await cleanup(employeeUserId);
+  });
+
+  employeeUserId = await createEmployee();
+  customerUserId = await createCustomer("APPROVED", "ACTIVE", employeeUserId);
+  const empId = employeeUserId!;
+  const custId = customerUserId!;
 
   await updateCustomerStatus({
-    customerId: customerUserId,
-    actorUserId: employeeUserId,
+    customerId: custId,
+    actorUserId: empId,
     status: "SUSPENDED",
     reason: "Specific audit reason",
   });
@@ -691,21 +786,19 @@ test("integration: audit records contain correct actor, entity, and reason", asy
       WHERE entity_id = $1::bigint AND entity_type = 'CUSTOMERS' AND action = 'CUSTOMER_SUSPENDED'
       ORDER BY created_at DESC LIMIT 1
     `,
-    [customerUserId]
+    [custId]
   );
   assert.equal(auditResult.rows.length, 1);
   const row = auditResult.rows[0];
   assert.equal(row.action, "CUSTOMER_SUSPENDED");
   assert.equal(row.entity_type, "CUSTOMERS");
-  assert.equal(row.entity_id, customerUserId);
-  assert.equal(row.user_id, employeeUserId);
+  assert.equal(row.entity_id, custId);
+  assert.equal(row.user_id, empId);
   const details = row.details as Record<string, unknown>;
   assert.equal(details.reason, "Specific audit reason");
   assert.equal(details.previous_status, "ACTIVE");
   assert.equal(details.new_status, "SUSPENDED");
-  assert.equal(details.updated_by_employee_id, employeeUserId);
-
-  await cleanup(employeeUserId, customerUserId);
+  assert.equal(details.updated_by_employee_id, empId);
 });
 
 // --- Gap-filling helpers for HTTP-level authorization tests ---
@@ -805,13 +898,26 @@ async function httpRequest(
 // --- Gap-filling tests ---
 
 test("integration: ADMIN receives 403 on customer status update", async (t) => {
-  const { userId: adminUserId, token: adminToken } = await createAuthenticatedUser("ADMIN", "ACTIVE");
-  const { userId: customerUserId } = await createAuthenticatedUser("CUSTOMER", "ACTIVE");
+  let adminUserId: string | undefined;
+  let customerUserId: string | undefined;
+  let adminToken: string | undefined;
+  t.after(async () => {
+    if (adminUserId && customerUserId) await cleanup(adminUserId, customerUserId);
+    else if (adminUserId) await cleanup(adminUserId);
+    else if (customerUserId) await cleanup(customerUserId);
+  });
+
+  const adminRes = await createAuthenticatedUser("ADMIN", "ACTIVE");
+  adminUserId = adminRes.userId;
+  adminToken = adminRes.token;
+  const customerRes = await createAuthenticatedUser("CUSTOMER", "ACTIVE");
+  customerUserId = customerRes.userId;
+  const custId = customerUserId!;
 
   const res = await httpRequest(
     "PATCH",
-    `/api/customers/${customerUserId}/status`,
-    adminToken,
+    `/api/customers/${custId}/status`,
+    adminToken!,
     { status: "SUSPENDED", reason: "Admin attempt" },
   );
   assert.equal(res.statusCode, 403);
@@ -819,34 +925,32 @@ test("integration: ADMIN receives 403 on customer status update", async (t) => {
   // Verify customer status unchanged
   const userResult = await pool.query<{ status: string }>(
     `SELECT status FROM users WHERE user_id = $1::bigint`,
-    [customerUserId]
+    [custId]
   );
   assert.equal(userResult.rows[0].status, "ACTIVE");
-
-  const adminCleanupClient = await pool.connect();
-  try {
-    await adminCleanupClient.query("BEGIN");
-    await adminCleanupClient.query(`DELETE FROM sessions WHERE user_id = ANY($1::bigint[])`, [[adminUserId, customerUserId]]);
-    await adminCleanupClient.query(`DELETE FROM employees WHERE user_id = $1::bigint`, [adminUserId]);
-    await adminCleanupClient.query(`DELETE FROM customers WHERE user_id = $1::bigint`, [customerUserId]);
-    await adminCleanupClient.query(`DELETE FROM users WHERE user_id = ANY($1::bigint[])`, [[adminUserId, customerUserId]]);
-    await adminCleanupClient.query("COMMIT");
-  } catch (err) {
-    await adminCleanupClient.query("ROLLBACK");
-    throw err;
-  } finally {
-    adminCleanupClient.release();
-  }
 });
 
 test("integration: CUSTOMER receives 403 on customer status update", async (t) => {
-  const { userId: customerActorUserId, token: customerActorToken } = await createAuthenticatedUser("CUSTOMER", "ACTIVE");
-  const { userId: targetCustomerUserId } = await createAuthenticatedUser("CUSTOMER", "ACTIVE");
+  let customerActorUserId: string | undefined;
+  let targetCustomerUserId: string | undefined;
+  let customerActorToken: string | undefined;
+  t.after(async () => {
+    if (customerActorUserId && targetCustomerUserId) await cleanup(customerActorUserId, targetCustomerUserId);
+    else if (customerActorUserId) await cleanup(customerActorUserId);
+    else if (targetCustomerUserId) await cleanup(targetCustomerUserId);
+  });
+
+  const actorRes = await createAuthenticatedUser("CUSTOMER", "ACTIVE");
+  customerActorUserId = actorRes.userId;
+  customerActorToken = actorRes.token;
+  const targetRes = await createAuthenticatedUser("CUSTOMER", "ACTIVE");
+  targetCustomerUserId = targetRes.userId;
+  const targetId = targetCustomerUserId!;
 
   const res = await httpRequest(
     "PATCH",
-    `/api/customers/${targetCustomerUserId}/status`,
-    customerActorToken,
+    `/api/customers/${targetId}/status`,
+    customerActorToken!,
     { status: "SUSPENDED", reason: "Customer attempt" },
   );
   assert.equal(res.statusCode, 403);
@@ -854,62 +958,53 @@ test("integration: CUSTOMER receives 403 on customer status update", async (t) =
   // Verify target customer status unchanged
   const userResult = await pool.query<{ status: string }>(
     `SELECT status FROM users WHERE user_id = $1::bigint`,
-    [targetCustomerUserId]
+    [targetId]
   );
   assert.equal(userResult.rows[0].status, "ACTIVE");
-
-  const customerCleanupClient = await pool.connect();
-  try {
-    await customerCleanupClient.query("BEGIN");
-    await customerCleanupClient.query(`DELETE FROM sessions WHERE user_id = ANY($1::bigint[])`, [[customerActorUserId, targetCustomerUserId]]);
-    await customerCleanupClient.query(`DELETE FROM customers WHERE user_id = ANY($1::bigint[])`, [[customerActorUserId, targetCustomerUserId]]);
-    await customerCleanupClient.query(`DELETE FROM users WHERE user_id = ANY($1::bigint[])`, [[customerActorUserId, targetCustomerUserId]]);
-    await customerCleanupClient.query("COMMIT");
-  } catch (err) {
-    await customerCleanupClient.query("ROLLBACK");
-    throw err;
-  } finally {
-    customerCleanupClient.release();
-  }
 });
 
 test("integration: old token cannot access protected endpoints after suspension", async (t) => {
-  const { userId: customerUserId, token: oldToken } = await createAuthenticatedUser("CUSTOMER", "ACTIVE");
+  let customerUserId: string | undefined;
+  let employeeUserId: string | undefined;
+  let oldToken: string | undefined;
+  t.after(async () => {
+    if (employeeUserId && customerUserId) await cleanup(employeeUserId, customerUserId);
+    else if (employeeUserId) await cleanup(employeeUserId);
+    else if (customerUserId) await cleanup(customerUserId);
+  });
+
+  const customerRes = await createAuthenticatedUser("CUSTOMER", "ACTIVE");
+  customerUserId = customerRes.userId;
+  oldToken = customerRes.token;
+  const custId = customerUserId!;
 
   // Suspend the customer via an employee
-  const { userId: employeeUserId } = await createAuthenticatedUser("EMPLOYEE", "ACTIVE");
+  const employeeRes = await createAuthenticatedUser("EMPLOYEE", "ACTIVE");
+  employeeUserId = employeeRes.userId;
+  const empId = employeeUserId!;
+
   await updateCustomerStatus({
-    customerId: customerUserId,
-    actorUserId: employeeUserId,
+    customerId: custId,
+    actorUserId: empId,
     status: "SUSPENDED",
     reason: "Suspend to invalidate old token",
   });
 
   // Old token should be rejected (session deleted by suspension)
-  const res = await httpRequest("GET", `/api/customers/${customerUserId}`, oldToken);
+  const res = await httpRequest("GET", `/api/customers/${custId}`, oldToken!);
   assert.equal(res.statusCode, 401);
-
-  const tokenCleanupClient = await pool.connect();
-  try {
-    await tokenCleanupClient.query("BEGIN");
-    await tokenCleanupClient.query(`DELETE FROM sessions WHERE user_id = ANY($1::bigint[])`, [[employeeUserId, customerUserId]]);
-    await tokenCleanupClient.query(`DELETE FROM employees WHERE user_id = $1::bigint`, [employeeUserId]);
-    await tokenCleanupClient.query(`DELETE FROM customers WHERE user_id = $1::bigint`, [customerUserId]);
-    await tokenCleanupClient.query(`DELETE FROM users WHERE user_id = ANY($1::bigint[])`, [[employeeUserId, customerUserId]]);
-    await tokenCleanupClient.query("COMMIT");
-  } catch (err) {
-    await tokenCleanupClient.query("ROLLBACK");
-    throw err;
-  } finally {
-    tokenCleanupClient.release();
-  }
 });
 
 test("integration: withdrawal from suspended customer's account is blocked", async (t) => {
   const employeeUserId = await createEmployee();
   const customerUserId = await createCustomer("APPROVED", "ACTIVE", employeeUserId);
+  let accountId: string | undefined;
+  t.after(async () => {
+    if (accountId) await cleanup(employeeUserId, customerUserId, accountId);
+    else await cleanup(employeeUserId, customerUserId);
+  });
 
-  const accountId = await createAccountWithEmployee(customerUserId, employeeUserId);
+  accountId = await createAccountWithEmployee(customerUserId, employeeUserId);
 
   // Insert withdrawal fee
   const withdrawalType = await pool.query<{ transaction_type_id: string }>(
@@ -952,17 +1047,22 @@ test("integration: withdrawal from suspended customer's account is blocked", asy
     [accountId]
   );
   assert.equal(balanceResult.rows[0].balance, "1000.00");
-
-  await cleanup(employeeUserId, customerUserId, accountId);
 });
 
 test("integration: suspended customer cannot initiate transfers", async (t) => {
   const employeeUserId = await createEmployee();
   const initiatorUserId = await createCustomer("APPROVED", "ACTIVE", employeeUserId);
   const recipientUserId = await createCustomer("APPROVED", "ACTIVE", employeeUserId);
+  let sourceAccountId: string | undefined;
+  let destAccountId: string | undefined;
+  t.after(async () => {
+    if (destAccountId) await cleanup(employeeUserId, recipientUserId, destAccountId);
+    if (sourceAccountId) await cleanup(employeeUserId, initiatorUserId, sourceAccountId);
+    else await cleanup(employeeUserId, initiatorUserId);
+  });
 
-  const sourceAccountId = await createAccountWithEmployee(initiatorUserId, employeeUserId);
-  const destAccountId = await createAccountWithEmployee(recipientUserId, employeeUserId);
+  sourceAccountId = await createAccountWithEmployee(initiatorUserId, employeeUserId);
+  destAccountId = await createAccountWithEmployee(recipientUserId, employeeUserId);
 
   // Insert transfer fee
   const transferType = await pool.query<{ transaction_type_id: string }>(
@@ -1000,17 +1100,20 @@ test("integration: suspended customer cannot initiate transfers", async (t) => {
     assert.equal((error as { statusCode?: number }).statusCode, 403);
   }
   assert.equal(threw, true, "Expected ForbiddenError for transfer by suspended customer");
-
-  await cleanup(employeeUserId, initiatorUserId, sourceAccountId);
-  await pool.query(`DELETE FROM bank_accounts WHERE account_id = $1::bigint`, [destAccountId]);
-  await cleanup(employeeUserId, recipientUserId);
 });
 
 test("integration: status and approval_status filters work together", async (t) => {
   const employeeUserId = await createEmployee();
+  let pendingActiveCustomer: string | undefined;
+  let approvedSuspendedCustomer: string | undefined;
+  t.after(async () => {
+    if (approvedSuspendedCustomer) await cleanup(employeeUserId, approvedSuspendedCustomer);
+    if (pendingActiveCustomer) await cleanup(employeeUserId, pendingActiveCustomer);
+    if (!approvedSuspendedCustomer && !pendingActiveCustomer) await cleanup(employeeUserId);
+  });
 
-  const pendingActiveCustomer = await createCustomer("PENDING", "ACTIVE", employeeUserId);
-  const approvedSuspendedCustomer = await createCustomer("APPROVED", "SUSPENDED", employeeUserId);
+  pendingActiveCustomer = await createCustomer("PENDING", "ACTIVE", employeeUserId);
+  approvedSuspendedCustomer = await createCustomer("APPROVED", "SUSPENDED", employeeUserId);
 
   // Combined filter: approval_status=PENDING AND status=ACTIVE
   const combinedResult = await listCustomers({
@@ -1055,16 +1158,18 @@ test("integration: status and approval_status filters work together", async (t) 
     combinedResult2.items.length,
     "Combined filter: total_items should match items length"
   );
-
-  await cleanup(employeeUserId, pendingActiveCustomer);
-  await cleanup(employeeUserId, approvedSuspendedCustomer);
 });
 
 test("integration: suspension/reactivation does not modify financial records", async (t) => {
   const employeeUserId = await createEmployee();
   const customerUserId = await createCustomer("APPROVED", "ACTIVE", employeeUserId);
+  let accountId: string | undefined;
+  t.after(async () => {
+    if (accountId) await cleanup(employeeUserId, customerUserId, accountId);
+    else await cleanup(employeeUserId, customerUserId);
+  });
 
-  const accountId = await createAccountWithEmployee(customerUserId, employeeUserId);
+  accountId = await createAccountWithEmployee(customerUserId, employeeUserId);
 
   // Insert deposit fee
   const depositType = await pool.query<{ transaction_type_id: string }>(
@@ -1147,11 +1252,9 @@ test("integration: suspension/reactivation does not modify financial records", a
     beforeBeneficiaries.rows[0].cnt,
     "Beneficiary count should be unchanged after suspension/reactivation"
   );
-
-  await cleanup(employeeUserId, customerUserId, accountId);
 });
 
-// Close the pool after all tests
 test.after(async () => {
   await pool.end();
 });
+

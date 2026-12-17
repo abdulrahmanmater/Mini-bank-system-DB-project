@@ -1166,6 +1166,27 @@ const executeTransferTransaction = async (
       );
     }
 
+    const userResult = await client.query<LockedUserRow>(
+      `
+        SELECT
+          user_id::text AS user_id,
+          status
+        FROM users
+        WHERE user_id = $1::bigint
+        FOR SHARE
+      `,
+      [input.customerUserId],
+    );
+
+    const initiatingUser = userResult.rows[0];
+    if (!initiatingUser) {
+      throw new InternalServerError("Initiating user not found");
+    }
+
+    if (initiatingUser.status !== "ACTIVE") {
+      throw new ForbiddenError("Account is suspended");
+    }
+
     const transactionType = await resolveTransactionType(client, "TRANSFER");
 
     const expectedFingerprint: TransferFingerprint = {
@@ -1273,27 +1294,6 @@ const executeTransferTransaction = async (
     const customerDepositsLedgerAccountId = ledgerAccountIds.get(
       CUSTOMER_DEPOSITS_LEDGER_CODE,
     )!;
-
-    const userResult = await client.query<LockedUserRow>(
-      `
-        SELECT
-          user_id::text AS user_id,
-          status
-        FROM users
-        WHERE user_id = $1::bigint
-        FOR SHARE
-      `,
-      [input.customerUserId],
-    );
-
-    const initiatingUser = userResult.rows[0];
-    if (!initiatingUser) {
-      throw new InternalServerError("Initiating user not found");
-    }
-
-    if (initiatingUser.status !== "ACTIVE") {
-      throw new ForbiddenError("Account is suspended");
-    }
 
     const [firstAccountId, secondAccountId] =
       BigInt(input.sourceAccountId) < BigInt(input.destinationAccountId)
