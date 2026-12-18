@@ -56,6 +56,11 @@ interface LockedCustomerRow {
   user_status: "ACTIVE" | "SUSPENDED";
 }
 
+interface LockedUserRow {
+  user_id: string;
+  status: "ACTIVE" | "SUSPENDED";
+}
+
 interface AccountTypeRow {
   account_type_id: string;
   name: string;
@@ -192,34 +197,51 @@ export const createBankAccount = async (
   try {
     await client.query("BEGIN");
 
-    const customerResult = await client.query<LockedCustomerRow>(
+    const userLockResult = await client.query<LockedUserRow>(
       `
         SELECT
-          c.user_id::text AS customer_id,
-          c.approval_status,
-          u.status AS user_status
-        FROM customers AS c
-        INNER JOIN users AS u ON u.user_id = c.user_id
-        WHERE c.user_id = $1::bigint
-        FOR UPDATE OF c
+          u.user_id::text AS user_id,
+          u.status
+        FROM users AS u
+        WHERE u.user_id = $1::bigint
+        FOR UPDATE OF u
+        LIMIT 1
       `,
       [input.customerId],
     );
 
-    const customer = customerResult.rows[0];
-    if (!customer) {
+    const userLock = userLockResult.rows[0];
+    if (!userLock) {
       throw new NotFoundError("Customer not found");
     }
 
-    if (customer.approval_status !== "APPROVED") {
+    if (userLock.status !== "ACTIVE") {
       throw new ConflictError(
-        "Customer must be approved before opening a bank account",
+        "Cannot open a bank account for a suspended customer",
       );
     }
 
-    if (customer.user_status !== "ACTIVE") {
+    const customerLockResult = await client.query<LockedCustomerRow>(
+      `
+        SELECT
+          c.user_id::text AS customer_id,
+          c.approval_status
+        FROM customers AS c
+        WHERE c.user_id = $1::bigint
+        FOR UPDATE OF c
+        LIMIT 1
+      `,
+      [input.customerId],
+    );
+
+    const customerLock = customerLockResult.rows[0];
+    if (!customerLock) {
+      throw new NotFoundError("Customer not found");
+    }
+
+    if (customerLock.approval_status !== "APPROVED") {
       throw new ConflictError(
-        "Cannot open a bank account for a suspended customer",
+        "Customer must be approved before opening a bank account",
       );
     }
 
@@ -294,7 +316,7 @@ export const createBankAccount = async (
           `,
           [
             accountNumber,
-            customer.customer_id,
+            customerLock.customer_id,
             accountType.account_type_id,
             employeeId,
           ],

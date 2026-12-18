@@ -1,127 +1,205 @@
-# Mini Banking System - Postman Setup
+# Mini Banking System — Postman Guide
 
-Files:
-- `Mini-Banking-System.postman_collection.json` (Collection v2.1, 31 requests)
-- `Mini-Banking-System.postman_environment.json`
-- `collections/Mini Banking System/` and `environments/Mini Banking System - Local.environment.yaml` (Postman Git-native Local View YAML, kept in sync with the JSON files)
+This folder contains a manually operated Postman collection for exercising the implemented Mini Banking System API. The collection is a convenience for sending requests and checking their responses; it is not a substitute for the project's unit or database-integration tests.
 
-The JSON files are the canonical portable imports; the YAML resources under `postman/` are the Local View workspace files and mirror the same 31 requests and 21 environment variables.
+## 1. What is included
 
-The collection contains lightweight Postman test scripts (status code, success envelope, returned fields/IDs, and token extraction). They run only when you send requests against a running API/database; the repository has no automated Postman CLI runner configured.
-
-## 1. Import
-Postman > Import > select both files. Select the environment **Mini Banking System - Local**.
-
-## 2. base_url
-Default `http://localhost:3000/api` (start the API with `npm run dev`). Change it in the environment if your port differs.
-
-## 3. Credentials and prerequisite data
-Fill these environment variables manually (never commit real values):
-`customer_email`, `customer_password`, `employee_email`, `employee_password`, `admin_email`, `admin_password`.
-
-- The first **ADMIN** must already exist in the database via a manual atomic `users` + `employees` bootstrap transaction (there is intentionally no bootstrap/seed endpoint or public employee registration). After that, an authenticated ADMIN can create additional EMPLOYEE/ADMIN accounts with `POST /api/employees`.
-- Set `account_type_id` to an existing account type id from `account_types`.
-- Set `destination_account_id` to a second customer's ACTIVE account id for transfers (source and destination must differ).
-- Set `beneficiary_account_id` to another customer's ACTIVE account id for Beneficiary creation. It must exist, be ACTIVE, and must **not** belong to the logged-in customer (saving your own account returns `409`).
-- Customer registration and employee creation use sample unique values (email, phone, national_id/employee_number). Edit them before re-running to avoid `409` duplicates.
-- All IDs are PostgreSQL BIGINT values represented as JSON strings.
-
-## 4. JWT storage and role authentication
-Login responses return `data.access_token` (with `token_type: Bearer`). Use the role-specific login requests:
-- `Login - Customer` -> `customer_token`
-- `Login - Employee` -> `employee_token`
-- `Login - Admin` -> `admin_token`
-
-A token is saved only if HTTP status is `200` and `data.user.role` matches the request's role. Protected requests automatically send `Authorization: Bearer {{<role>_token}}` according to their allowed roles. A user has a single database session: logging in again replaces the previous token, and suspending an employee deletes their session so the old token stops working.
-
-## 5. ID automation
-| Request | Saves |
+| File | Purpose |
 |---|---|
-| Customer Registration | `customer_id` (`data.user.id`) |
-| Open Account | `account_id` (`data.account.account_id`) |
-| Deposit / Withdrawal / Transfer | `transaction_id` (`data.transaction.transaction_id`) |
-| Reverse Transaction | `reversal_transaction_id` (`data.transaction.transaction_id`; does not overwrite `transaction_id`) |
-| Create Beneficiary | `beneficiary_id` (`data.beneficiary.beneficiary_id`) |
-| Create Employee | `employee_id` (`data.employee.employee_id`; same value as that user's `users.user_id`) |
+| `Mini-Banking-System.postman_collection.json` | Portable Postman Collection v2.1 containing **31 request definitions**. |
+| `Mini-Banking-System.postman_environment.json` | Portable environment named **Mini Banking System - Local**, containing **21 variables**. |
+| `collections/Mini Banking System/` | Postman Git-native Local View YAML files for the collection requests. |
+| `environments/Mini Banking System - Local.environment.yaml` | Git-native Local View YAML environment corresponding to the portable JSON environment. |
 
-List/detail requests do not auto-save IDs. You can copy an ID from a list response into the environment manually (for example, to target an existing employee in Get/Update/Suspend/Reactivate, or to operate on an existing beneficiary/account). `employee_id` defaults to the newly created employee after `Create Employee`.
+The JSON collection and environment are the recommended files to import into Postman. The YAML files are workspace representations kept in the repository. Three separate login requests target the same `POST /api/auth/login` endpoint, one for each role.
 
-## 6. Idempotency-Key
-Deposit, Withdrawal, Transfer and Reverse Transaction require `Idempotency-Key: {{idempotency_key}}` (a UUID v1-5). The collection does not auto-chain financial operations or change balances in the background.
+### Collection coverage and current API gaps
 
-- If `idempotency_key` is empty, a UUID is generated in the pre-request script. If it is non-empty, that value is reused unchanged, so retrying a failed/incomplete request does not silently generate a new key on every retry.
-- After a first successful execution (HTTP `201`) the key is copied to `last_idempotency_key` and `idempotency_key` is cleared, so the next new logical operation gets a fresh key.
-- **Replay test (200):** after a `201`, set `idempotency_key` = `last_idempotency_key` and resend the *same* request body/path -> `200` with the same transaction. Clear `idempotency_key` afterward before starting a different operation.
-- **Conflict test (409):** set `idempotency_key` = `last_idempotency_key` and send a *different* body (for example, another amount) or a different logical request -> `409` error is expected, with no new transaction.
+The 31 requests cover health, customer registration and review, authentication, bank accounts, deposits, withdrawals, transfers, transaction history/details, reversals, beneficiaries, employee management, and logout.
 
-## 7. Requests needing previous IDs or data
-- Get Customer Details / Update Customer Approval: `customer_id`
-- Open Account: `customer_id` (approved), `account_type_id`
-- Get Account Details / Update Account Status / Deposit / Withdrawal / Transfer: `account_id`
-- Transfer: also `destination_account_id` (different from source; owned by the customer for `customer_token`)
-- Get Transaction Details / Reverse Transaction: `transaction_id`
-- Create Beneficiary: `beneficiary_account_id` (another customer's ACTIVE account)
-- List/Get/Update Beneficiary and Delete Beneficiary: `beneficiary_id` (saved by Create Beneficiary or set manually)
-- Get Employee Details / Update Employee / Suspend Employee / Reactivate Employee: `employee_id` (saved by Create Employee or set manually)
+The API currently has additional implemented endpoints that are **not yet represented in this Postman collection**:
 
-## 8. Roles and authorization
-| Endpoint | Roles |
+- `PATCH /api/customers/:customer_id/status` — customer suspension/reactivation.
+- `GET /api/accounts/:account_id/statement` — account statement.
+- `GET /api/audit-logs` — audit-log explorer.
+- `GET /api/reports/employee-activity` — employee activity report.
+
+Use `docs/API_ENDPOINTS.md` and `docs/API_CONTRACT.md` as the complete API references. Do not interpret the collection's request count as the number of API endpoints.
+
+## 2. Import and configure Postman
+
+1. Open Postman and choose **Import**.
+2. Import `Mini-Banking-System.postman_collection.json` and `Mini-Banking-System.postman_environment.json`.
+3. Select the **Mini Banking System - Local** environment.
+4. Confirm that `base_url` is `http://localhost:3000/api`. Change it when the local API uses another host or port.
+5. Fill the credential variables described below. Keep real passwords and tokens in your local Postman environment only; never commit them to the repository.
+
+The environment contains these variables:
+
+| Purpose | Variables |
 |---|---|
-| Register, Login, Health | public |
-| Me, Logout | any authenticated user |
-| List/Get Customers | EMPLOYEE, ADMIN |
-| Update Customer Approval | EMPLOYEE only |
-| Open Account, Update Account Status | EMPLOYEE only |
-| List/Get Accounts | CUSTOMER (own only), EMPLOYEE, ADMIN |
-| Deposit, Withdrawal, Reverse Transaction | EMPLOYEE only |
-| Transfer | CUSTOMER only |
-| List/Get Transactions | CUSTOMER (own transactions only), EMPLOYEE, ADMIN |
-| Create/List/Get/Update/Delete Beneficiaries | CUSTOMER only; Get/Update/Delete are owner-only |
-| Create/List Employees | ADMIN only |
-| Get/Update Employee | ADMIN (any employee) or EMPLOYEE (self only); CUSTOMER forbidden |
-| Update Employee fields | ADMIN: `full_name`, `phone`, `job_title`, `hire_date`; EMPLOYEE self: `full_name`/`phone` only |
-| Suspend/Reactivate Employee | ADMIN only |
+| API address | `base_url` |
+| Login credentials | `customer_email`, `customer_password`, `employee_email`, `employee_password`, `admin_email`, `admin_password` |
+| Role tokens | `customer_token`, `employee_token`, `admin_token` |
+| Record IDs | `customer_id`, `employee_id`, `account_id`, `account_type_id`, `destination_account_id`, `beneficiary_account_id`, `beneficiary_id`, `transaction_id`, `reversal_transaction_id` |
+| Idempotency | `idempotency_key`, `last_idempotency_key` |
 
-To test role authorization, temporarily change the request's **Authorization** bearer variable (for example, from `{{employee_token}}` to `{{customer_token}}` or `{{admin_token}}`) or duplicate the request, then send it and expect `403` when the role is not allowed. Examples: Customer/Admin on `POST /api/employees` -> `403`; Employee/Admin on `/api/beneficiaries` -> `403`; Admin on Employee-only approval/account-opening/account-status/deposit/withdrawal/reversal endpoints -> `403`; Customer/Admin on an EMPLOYEE-only action -> `403`. Ownership violations also return `403` (other customer's account details/beneficiary) or `404` for inaccessible transactions.
+## 3. Start the API and prepare the database
 
-## 9. Beneficiary CRUD testing
-Beneficiary management is CUSTOMER-only and never executes a financial transaction.
-1. Set `beneficiary_account_id` to another customer's ACTIVE account id (not the logged-in customer's own account).
-2. Log in with `Login - Customer` so `customer_token` is set.
-3. `Create Beneficiary` (`POST /api/beneficiaries`, `201`) with `{ "beneficiary_account_id": "...", "nickname": "..." }`; saves `beneficiary_id` and returns account number plus beneficiary customer id/name. Duplicate account for the same customer, inactive account, or own account returns `409`; missing account returns `404`; extra body fields return `400`.
-4. `List Beneficiaries` (`GET /api/beneficiaries`, `200`) returns only the caller's own beneficiaries with `data.items` and `pagination` (items omit beneficiary customer PII beyond account number).
-5. `Get Beneficiary Details` (`GET /api/beneficiaries/{{beneficiary_id}}`, `200`) returns full details including `beneficiary_customer_id` and `beneficiary_customer_name`.
-6. `Update Beneficiary` (`PATCH /api/beneficiaries/{{beneficiary_id}}`, `200`) updates only `nickname` (string up to 50 chars, or `null` to clear); extra/empty body returns `400`.
-7. `Delete Beneficiary` (`DELETE /api/beneficiaries/{{beneficiary_id}}`, `200`) returns `{ status: "success", data: { message: "Beneficiary deleted successfully" } }`. Deleting does not change balances; run Create Beneficiary again for another test.
+Requirements: Node.js/npm and a running PostgreSQL instance whose database already contains the project's schema and required reference data.
 
-## 10. Employee and admin management testing
-1. Log in with `Login - Admin` so `admin_token` is set (requires the manually bootstrapped first ADMIN).
-2. `Create Employee` (`POST /api/employees`, `201`, ADMIN only) creates an EMPLOYEE or ADMIN atomically with status `ACTIVE` and no session. Edit the sample `email`, `phone`, and `employee_number` before re-running to avoid `409` duplicates; `hire_date` must be a real `YYYY-MM-DD` calendar date; `password` is 8+ characters and at most 72 UTF-8 bytes. Saves `employee_id`. No `password_hash` is returned.
-3. `List Employees` (`GET /api/employees`, `200`, ADMIN only) is paginated with optional `role` (`EMPLOYEE` | `ADMIN`) and `status` (`ACTIVE` | `SUSPENDED`) filters and returns `data.items` + `pagination`.
-4. `Get Employee Details` (`GET /api/employees/{{employee_id}}`, `200`) allows ADMIN for any employee or EMPLOYEE for their own `employee_id`; another employee or a customer is `403`; nonexistent/customer id is `404`. An EMPLOYEE's `employee_id` is their login `data.user.user_id`.
-5. `Update Employee` (`PATCH /api/employees/{{employee_id}}`, `200`) uses `admin_token` by default. ADMIN may update `full_name`, `phone`, `job_title`, `hire_date`; an EMPLOYEE may self-update only `full_name`/`phone` (self `job_title`/`hire_date` -> `403`). `role`, `status`, `email`, `employee_number`, passwords, and unknown fields are rejected with `400`; at least one field is required.
-6. `Suspend Employee` (`PATCH /api/employees/{{employee_id}}/status`, `200`, body `{ "status": "SUSPENDED" }`, ADMIN only) deletes the target's session atomically. Self-suspension, setting the current status again, or suspending the last ACTIVE ADMIN returns `409`. Edit `employee_id` to target a non-admin employee if needed.
-7. `Reactivate Employee` (same endpoint, body `{ "status": "ACTIVE" }`, ADMIN only) restores `ACTIVE` status; no session is restored, so the employee must log in again for a new token.
-8. There are no endpoints for employee hard deletion, role changes, password changes/resets, email/`employee_number` updates, or bootstrap seeding.
+```bash
+npm install
+```
 
-## 11. Recommended execution order and dependencies
-1. `Health Check`
-2. `Customer Registration` (saves `customer_id`; edit unique sample values on re-run)
-3. `Login - Employee`
-4. `Update Customer Approval` (`APPROVED`)
-5. `Open Account` (saves `account_id`; set `account_type_id` first)
-6. For transfers, create/approve/open a second customer's account and put that account id in `destination_account_id` (source and destination must differ). For beneficiaries, set `beneficiary_account_id` to another customer's ACTIVE account id.
-7. `Login - Customer`
-8. `Deposit` / `Withdrawal` / `Transfer` (each is a separate manual operation; see Idempotency-Key for replay/conflict testing)
-9. `List Transactions` / `Get Transaction Details`
-10. `Reverse Transaction` (saves `reversal_transaction_id`)
-11. Beneficiaries: set `beneficiary_account_id`, then `Create Beneficiary` -> `List Beneficiaries` -> `Get Beneficiary Details` -> `Update Beneficiary` -> `Delete Beneficiary`
-12. `Login - Admin`
-13. Employees: `Create Employee` -> `List Employees` -> `Get Employee Details` -> `Update Employee` -> `Suspend Employee` -> `Reactivate Employee`
-14. `List Accounts` / `Get Account Details` / `Update Account Status`
-15. `Get Current User` / `Logout`
+Copy `.env.example` to `.env`, then set the local PostgreSQL connection values. For the ordinary local development setup, `DB_NAME` is `mini_bank_system`. Set a private `JWT_SECRET` with at least 32 characters. Do not commit `.env`.
 
-Notes:
-- `Get Current User` and `Logout` default to `customer_token`; change the bearer variable to test another role.
-- To test an EMPLOYEE self-service flow for employees, set `employee_email`/`employee_password` to the created employee's credentials, log in with `Login - Employee`, set `employee_id` to that employee's `employee_id`/`user_id`, and expect success only on self-details and self-update of `full_name`/`phone`; admin-only and other-employee operations return `403`.
-- Run financial requests one at a time and verify balances/IDs before retrying; the collection never auto-runs a chain of financial operations.
+Start the API:
+
+```bash
+npm run dev
+```
+
+The server connects to PostgreSQL before it starts listening on the HTTP port. If the database is unavailable or the environment configuration is invalid, the server will not start. Check the API with the collection's public **Health Check** request:
+
+```text
+GET http://localhost:3000/api/health
+```
+
+The database schema is treated as the source of truth and is not created by the application. The repository currently has no migrations, DDL setup, or seed script. Prepare the database separately before trying the collection; never point test setup at the normal development database.
+
+## 4. Prepare the required users and records
+
+The first `ADMIN` must already exist in PostgreSQL through the approved manual, atomic creation of a matching `users` row and `employees` row. There is intentionally no first-admin bootstrap endpoint and no public employee registration endpoint.
+
+The `ADMIN` can then create additional `EMPLOYEE` or `ADMIN` users with **Create Employee**. An employee account is needed for employee-only operations such as customer approval, account opening/status changes, deposits, withdrawals, and reversals. The `ADMIN` role is not allowed to perform those employee-only actions.
+
+Recommended setup for a fresh local database:
+
+1. Confirm that the manually bootstrapped first `ADMIN` can log in. Fill `admin_email` and `admin_password`.
+2. Send **Login - Admin**.
+3. Send **Create Employee** with `role` set to `EMPLOYEE`. Edit its sample `email`, `password`, `phone`, and `employee_number` as needed. The request saves `employee_id`, but it does **not** save the employee's credentials into the environment.
+4. Copy the exact email and password used in **Create Employee** into `employee_email` and `employee_password`.
+5. Send **Login - Employee**. The login test saves the token only when the returned role matches `EMPLOYEE`.
+6. Register a customer with **Customer Registration**. The request body contains sample identity data; change unique values before repeating it. Copy the exact email and password from that request body into `customer_email` and `customer_password`.
+7. The registration request saves `customer_id`, but it does not log the customer in. Send **Login - Customer** to store `customer_token`. A new customer starts with `approval_status = PENDING`; an employee must approve the customer before account opening and financial operations that require an approved customer.
+8. Set `account_type_id` to an existing ID from `account_types`, then use the employee token to send **Update Customer Approval** and **Open Account**.
+
+For a database that already has suitable active users, enter their existing credentials instead. The login requests do not create users; only Customer Registration and the ADMIN-only Create Employee request do that through the API.
+
+### IDs and ownership prerequisites
+
+- IDs are PostgreSQL `BIGINT` values and must be kept as strings in JSON/environment values.
+- `account_type_id` must identify an existing account type (`SAVINGS` or `CURRENT`).
+- For **Transfer**, `account_id` must be an account owned by the logged-in customer. `destination_account_id` must be a different, existing, eligible account. The collection does not create a second customer/account automatically.
+- For **Create Beneficiary**, `beneficiary_account_id` must identify another customer's existing `ACTIVE` account. A customer cannot save their own account as a beneficiary. Saved beneficiaries are optional and are not required to make a transfer.
+- Customer registration sample values and employee creation sample values must be unique. Change email, phone, national ID, or employee number before rerunning creation requests to avoid conflicts.
+
+## 5. Login tokens and authorization
+
+The three login requests use separate credential and token variables:
+
+| Request | Reads | Saves |
+|---|---|---|
+| Login - Customer | `customer_email`, `customer_password` | `customer_token` |
+| Login - Employee | `employee_email`, `employee_password` | `employee_token` |
+| Login - Admin | `admin_email`, `admin_password` | `admin_token` |
+
+Each login test checks the returned role before saving the token. Protected requests use the role token configured in that request's **Authorization: Bearer Token** setting. **Get Current User** and **Logout** default to `customer_token`; switch their bearer token manually when testing another role.
+
+A user has one database session. Logging in again replaces that user's previous session, so an older token for the same user stops matching the stored session. Suspending an employee deletes their session; reactivating the employee does not restore it, and the employee must log in again.
+
+### Authorization summary for collection requests
+
+| Request / operation | Allowed role |
+|---|---|
+| Health Check, Customer Registration, Login requests | Public |
+| Get Current User, Logout | Any authenticated user with a valid token |
+| List Customers, Get Customer Details | `EMPLOYEE`, `ADMIN` |
+| Update Customer Approval | `EMPLOYEE` only |
+| Open Account, Update Account Status | `EMPLOYEE` only |
+| List Accounts, Get Account Details | `CUSTOMER` (own accounts only), `EMPLOYEE`, `ADMIN` |
+| Deposit, Withdrawal, Reverse Transaction | `EMPLOYEE` only |
+| Transfer | `CUSTOMER` only; source account must belong to the caller |
+| Create/List/Get/Update/Delete Beneficiary | `CUSTOMER` only; Get/Update/Delete are owner-scoped |
+| Create Employee, List Employees | `ADMIN` only |
+| Get Employee Details, Update Employee | `ADMIN` (any employee) or `EMPLOYEE` (self only, with field restrictions) |
+| Suspend Employee, Reactivate Employee | `ADMIN` only |
+
+For negative authorization checks, change a request's bearer token to one belonging to a disallowed role and send it. A forbidden role normally receives `403`. Resource ownership is also checked by the API; inaccessible transaction details are intentionally returned as `404` rather than revealing another customer's transaction.
+
+## 6. Automatic ID and token handling
+
+The collection's response scripts save selected values after successful responses:
+
+| Request | Environment value saved |
+|---|---|
+| Customer Registration | `customer_id` from `data.user.id` |
+| Open Account | `account_id` from `data.account.account_id` |
+| Deposit / Withdrawal / Transfer | `transaction_id` from `data.transaction.transaction_id` |
+| Reverse Transaction | `reversal_transaction_id` from `data.transaction.transaction_id` (does not overwrite `transaction_id`) |
+| Create Beneficiary | `beneficiary_id` from `data.beneficiary.beneficiary_id` |
+| Create Employee | `employee_id` from `data.employee.employee_id` (same identity value as `users.user_id`) |
+| Role-specific Login | Matching role token, only when the returned role matches |
+
+List and detail requests do not automatically choose an ID for later requests. Copy the appropriate ID from their response into the environment when needed. The `employee_id` saved by Create Employee is a convenience default; replace it manually when targeting another employee.
+
+## 7. Idempotency-Key for financial writes
+
+Deposit, Withdrawal, Transfer, and Reverse Transaction send the required `Idempotency-Key` header. If `idempotency_key` is empty, the Postman pre-request script generates a UUID v4 using `crypto.randomUUID()`. If it is already set, the script reuses it unchanged.
+
+- First successful execution: the API normally returns `201`. The test script saves the key in `last_idempotency_key` and clears `idempotency_key` so the next new operation receives a fresh key.
+- Identical replay: copy `last_idempotency_key` into `idempotency_key` and resend the exact same logical request with the same body and path. The API returns `200` and the existing transaction; no second financial effect is created.
+- Conflicting reuse: keep that same key but change the request payload or logical operation. The API returns `409`; no second financial transaction should be created.
+- After replay/conflict experiments, clear `idempotency_key` before starting a new logical financial operation. Do not accidentally reuse an old key for an unrelated operation.
+
+The script does not generate a new key when a non-empty value is present, so retries of the same request can reuse the same key. The collection does not automatically chain financial requests or change account balances in the background. Send one financial request at a time and verify its response before proceeding.
+
+For transfers, `amount_mode` is either `RECIPIENT_AMOUNT` (the entered amount is what the recipient receives, with the fee added to the sender's total debit) or `TOTAL_DEBIT` (the entered amount is the sender's total debit, including the fee).
+
+## 8. Suggested manual request sequence
+
+This sequence assumes a fresh local setup and uses the manual first-ADMIN prerequisite described above.
+
+1. **Health:** Health Check.
+2. **Staff:** Login - Admin → Create Employee (`EMPLOYEE`) → copy its email/password to the employee environment variables → Login - Employee.
+3. **Customer:** Customer Registration → set matching customer email/password environment variables → Login - Customer.
+4. **Review:** switch to `employee_token` and send Update Customer Approval with `APPROVED`.
+5. **Account:** set `account_type_id`, then send Open Account with the saved `customer_id`.
+6. **Customer session:** Login - Customer again if needed, then use the customer's own `account_id` for account reads, deposits/withdrawals (employee token), or transfers (customer token).
+7. **Second account:** create and approve another customer and open a different account before testing transfers or beneficiary creation. Set `destination_account_id` and/or `beneficiary_account_id` to that account as appropriate.
+8. **Transactions:** use Deposit and Withdrawal with `employee_token`; use Transfer with `customer_token`; then List Transactions and Get Transaction Details.
+9. **Reversal:** use `employee_token` and the original `transaction_id` with Reverse Transaction. Reversals are full, employee-only, and only for eligible completed deposits, withdrawals, or transfers.
+10. **Beneficiaries:** use `customer_token`: Create → List → Get Details → Update nickname → Delete.
+11. **Employees:** use `admin_token`: Create → List → Get Details → Update → Suspend → Reactivate. Do not suspend the last active ADMIN or the currently authenticated ADMIN account.
+12. **Account status and session:** use `employee_token` for Update Account Status. Finish with Get Current User and Logout using the intended role's token.
+
+Avoid repeating a create request with the same unique sample data. For employee self-service checks, log in using that employee's credentials and use their own `employee_id`; an `EMPLOYEE` may view/update only their own employee record, and self-update is limited to `full_name` and `phone`.
+
+## 9. Postman scripts versus automated tests
+
+The collection contains lightweight request-level Postman scripts. They check selected status codes/response fields and save tokens or IDs for later requests. These scripts run when you send requests in Postman; the repository does not configure a Postman CLI/Newman runner.
+
+The Node.js tests are separate:
+
+```bash
+npm test
+npm run test:integration
+```
+
+- `npm test` runs the Node built-in test runner over `tests/*.test.ts` and `tests/unit/*.test.ts`.
+- `npm run test:integration` runs `tests/integration/*.test.ts` serially against the disposable database named `mini_bank_system_test`.
+- The integration command does **not** create the database, restore the schema, or seed its reference data. That disposable database must be prepared separately.
+- `tests/setup-env.ts` sets `NODE_ENV=test` and `DB_NAME=mini_bank_system_test` before application modules load. `src/config/env-schema.ts` fails closed if the effective test connection does not resolve to exactly `mini_bank_system_test`. Do not bypass this guard and never run integration tests against `mini_bank_system`.
+
+Historical disposable-database verification results are recorded in `docs/DEVELOPMENT_STATUS.md`. A Postman request succeeding against a local database is not equivalent to a reproducible automated integration test.
+
+## 10. Related documentation
+
+- `README.md` — project overview and local development setup.
+- `docs/PROJECT_CONTEXT.md` — human-facing project scope and current status.
+- `docs/API_ENDPOINTS.md` — full endpoint inventory and implementation status.
+- `docs/API_CONTRACT.md` — request/response behavior and authorization details.
+- `docs/BUSINESS_RULES.md` — business rules enforced by the backend.
+- `docs/DATABASE_SCHEMA.md` — schema details verified against the live database snapshot.
+- `docs/DEVELOPMENT_STATUS.md` — implementation history and verification evidence.

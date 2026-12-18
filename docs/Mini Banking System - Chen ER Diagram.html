@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Mini Banking System - Chen ER Diagram</title>
+<meta name="description" content="Chen-notation ER diagram of the Mini Banking System based on the recorded PostgreSQL schema snapshot dated 2026-12-13. It contains 16 entities and 28 relationships. Asterisk marks primary keys, exclamation marks mark unique attributes or columns, and carets mark foreign keys. Composite unique indexes include beneficiaries(customer_id, beneficiary_account_id) and transactions(initiated_by_user_id, idempotency_key). Pan and zoom the diagram.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#fff;--fg:#1a1a1a;--e:#dbeafe;--es:#2563eb;--a:#fff;--r:#fef3c7;--rs:#d97706;--ln:#555;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#16181d;--fg:#e8e8e8;--e:#1e3a5f;--es:#60a5fa;--a:#22252c;--r:#4a3a12;--rs:#fbbf24;--ln:#aaa}}
+:root[data-theme=dark]{--bg:#16181d;--fg:#e8e8e8;--e:#1e3a5f;--es:#60a5fa;--a:#22252c;--r:#4a3a12;--rs:#fbbf24;--ln:#aaa}
+html,body{height:100%;margin:0}body{background:var(--bg);color:var(--fg);font-family:system-ui,Arial,sans-serif}
+#s{width:100%;height:100%;touch-action:none;cursor:grab;display:block}
+.l{stroke:var(--ln);stroke-width:1.3;fill:none}
+.e{fill:var(--e);stroke:var(--es);stroke-width:2.5}.o{fill:var(--a);stroke:var(--ln);stroke-width:1.2}.r{fill:var(--r);stroke:var(--rs);stroke-width:2}
+text{fill:var(--fg);text-anchor:middle;font-size:10.5px}.et{font-weight:700;font-size:12px}.rt{font-weight:600;font-size:11px}
+.pk{text-decoration:underline}.uq{text-decoration:underline dashed}
+.c{font-weight:700;font-size:11px;fill:var(--es);paint-order:stroke;stroke:var(--bg);stroke-width:4px}
+</style></head><body>
+<svg id="s" viewBox="0 0 10000 6200" role="img" aria-label="Chen notation entity relationship diagram for the Mini Banking System. 16 entities and 28 relationships."></svg>
+<script>
+const E={
+SESSIONS:[500,500,['*session_id','!user_id^','!session_token_hash','expires_at','created_at','last_activity_at']],
+AUDIT_LOGS:[500,1500,['*audit_log_id','user_id^','action','entity_type','entity_id','details','created_at']],
+USERS:[2000,1400,['*user_id','full_name','!email','password_hash','!phone','role','status','created_at','updated_at']],
+CUSTOMERS:[1500,3700,['*user_id^','!national_id','date_of_birth','address','approval_status','reviewed_by^','reviewed_at']],
+EMPLOYEES:[3300,3300,['*user_id^','!employee_number','job_title','hire_date']],
+FEES:[3800,500,['*fee_id','!transaction_type_id^','fee_amount','updated_by_employee_id^','updated_at']],
+TRANSACTION_LIMITS:[4200,1700,['*limit_id','!transaction_type_id^','daily_limit','updated_by_employee_id^','updated_at']],
+TRANSACTION_TYPES:[4900,1200,['*transaction_type_id','!name','description']],
+FAILED_ATTEMPTS:[4800,4150,['*failed_attempt_id','user_id^','attempt_type','transaction_type_id^','account_id^','attempted_amount','failure_reason','ip_address','created_at']],
+BANK_ACCOUNTS:[3300,4800,['*account_id','!account_number','customer_id^','account_type_id^','opened_by_employee_id^','balance','status','opened_at','closed_at']],
+ACCOUNT_TYPES:[4700,5600,['*account_type_id','!name','description']],
+BENEFICIARIES:[1300,5200,['*beneficiary_id','customer_id^','beneficiary_account_id^','nickname','created_at']],
+TRANSACTIONS:[6000,3000,['*transaction_id','transaction_type_id^','source_account_id^','destination_account_id^','initiated_by_user_id^','processed_by_employee_id^','!reference_transaction_id^','idempotency_key','amount','fee_amount','status','description','created_at','completed_at']],
+JOURNAL_ENTRIES:[7500,2900,['*journal_entry_id','!transaction_id^','description','entry_date','created_at']],
+JOURNAL_ENTRY_LINES:[7500,4200,['*journal_entry_line_id','journal_entry_id^','ledger_account_id^','bank_account_id^','debit','credit']],
+LEDGER_ACCOUNTS:[8900,5200,['*ledger_account_id','!account_code','name','account_category','parent_account_id^','is_active']]};
+
+// Each cardinality is shown beside the entity it describes. These values are aligned with
+// the recorded 2026-12-13 schema snapshot, not inferred from backend-only validation.
+const R=[
+['has','USERS','0..1','CUSTOMERS','1',-260],
+['reviews','EMPLOYEES','0..N','CUSTOMERS','0..1',260],
+['has','USERS','0..1','EMPLOYEES','1'],
+['owns','USERS','0..1','SESSIONS','1'],
+['attempts','USERS','0..N','FAILED_ATTEMPTS','0..1'],
+['performs','USERS','0..N','AUDIT_LOGS','0..1'],
+['initiates','USERS','0..N','TRANSACTIONS','1'],
+['owns','CUSTOMERS','0..N','BANK_ACCOUNTS','1'],
+['saves','CUSTOMERS','0..N','BENEFICIARIES','1'],
+['opens','EMPLOYEES','0..N','BANK_ACCOUNTS','1'],
+['processes','EMPLOYEES','0..N','TRANSACTIONS','0..1'],
+['updates fee','EMPLOYEES','0..N','FEES','1'],
+['updates limit','EMPLOYEES','0..N','TRANSACTION_LIMITS','1'],
+['classifies','ACCOUNT_TYPES','0..N','BANK_ACCOUNTS','1'],
+['categorizes','TRANSACTION_TYPES','0..N','TRANSACTIONS','1'],
+['fee rule','TRANSACTION_TYPES','0..1','FEES','1'],
+['limit rule','TRANSACTION_TYPES','0..1','TRANSACTION_LIMITS','1'],
+['for type','FAILED_ATTEMPTS','0..1','TRANSACTION_TYPES','0..N'],
+['on account','FAILED_ATTEMPTS','0..1','BANK_ACCOUNTS','0..N'],
+['source','BANK_ACCOUNTS','0..N','TRANSACTIONS','0..1',-260],
+['destination','BANK_ACCOUNTS','0..N','TRANSACTIONS','0..1',260],
+['references','TRANSACTIONS','refers to 0..1','TRANSACTIONS','referenced by 0..1',0,60],
+['generates','TRANSACTIONS','0..1','JOURNAL_ENTRIES','1'],
+['contains','JOURNAL_ENTRIES','0..N','JOURNAL_ENTRY_LINES','1'],
+['posts to','JOURNAL_ENTRY_LINES','1','LEDGER_ACCOUNTS','0..N'],
+['subledger','JOURNAL_ENTRY_LINES','0..1','BANK_ACCOUNTS','0..N'],
+['points to','BENEFICIARIES','1','BANK_ACCOUNTS','0..N'],
+['parent of','LEDGER_ACCOUNTS','parent 0..1','LEDGER_ACCOUNTS','children 0..N',0,20]];
+
+const c={};for(const n in E)c[n]=[E[n][0],E[n][1]];
+const dp=R.map(([n,A,la,B,lb,off=0,dir])=>{const[ax,ay]=c[A];if(A==B){const r=dir*Math.PI/180;return[ax+450*Math.cos(r),ay+450*Math.sin(r)]}
+const[bx,by]=c[B],dx=bx-ax,dy=by-ay,l=Math.hypot(dx,dy);return[(ax+bx)/2-dy/l*off,(ay+by)/2+dx/l*off]});
+const ang={};for(const n in E)ang[n]=[];
+const dg=(e,p)=>Math.atan2(p[1]-c[e][1],p[0]-c[e][0])*180/Math.PI;
+R.forEach((r,i)=>{const A=r[1],B=r[3],t=dg(A,dp[i]);if(A==B)ang[A].push(t-22,t+22);else{ang[A].push(t);ang[B].push(dg(B,dp[i]))}});
+let L='',O='',Bx='',D='',T='';
+const tot=l=>l.split(' ').pop()[0]!='0';
+const dbl=(x1,y1,x2,y2,t)=>{if(!t)return`<line class="l" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"/>`;const dx=x2-x1,dy=y2-y1,l=Math.hypot(dx,dy),nx=-dy/l*2.6,ny=dx/l*2.6;return`<line class="l" x1="${x1+nx}" y1="${y1+ny}" x2="${x2+nx}" y2="${y2+ny}"/><line class="l" x1="${x1-nx}" y1="${y1-ny}" x2="${x2-nx}" y2="${y2-ny}"/>`};
+const lab=(n,p,l)=>{const[ex,ey]=c[n],vx=p[0]-ex,vy=p[1]-ey,vl=Math.hypot(vx,vy),ux=vx/vl,uy=vy/vl,te=Math.min(90/Math.abs(ux||1e-9),23/Math.abs(uy||1e-9))+22;return`<text class="c" x="${ex+ux*te-uy*14}" y="${ey+uy*te+ux*14+4}">${l}</text>`};
+for(const[n,[x,y,at]]of Object.entries(E)){const N=at.length,g=ang[n].sort((p,q)=>p-q),a=Math.max(230,30*N+12*g.length),b=a*.6,mg=Math.asin(Math.min(.9,100/a))*180/Math.PI;
+let ar=[];g.forEach((t,i)=>{const s=t+mg,e=(i+1<g.length?g[i+1]:g[0]+360)-mg;if(e>s)ar.push([s,e])});if(!ar.length)ar=[[0,360]];
+const tl=ar.reduce((p,q)=>p+q[1]-q[0],0),ex=ar.map(q=>N*(q[1]-q[0])/tl),ct=ex.map(Math.floor);let rm=N-ct.reduce((p,q)=>p+q,0);
+ex.map((v,i)=>[v-ct[i],i]).sort((p,q)=>q[0]-p[0]).slice(0,rm).forEach(z=>ct[z[1]]++);
+let k=0;ar.forEach((q,ai)=>{for(let j=0;j<ct[ai];j++,k++){const t=at[k],th=(q[0]+(q[1]-q[0])*(j+.5)/ct[ai])*Math.PI/180,co=Math.cos(th),si=Math.sin(th),r=a*b/Math.hypot(b*co,a*si)*(N>=6&&k%2?1.3:1),ox=x+r*co,oy=y+r*si,pk=t[0]=='*',u=t[0]=='!';let w=pk||u?t.slice(1):t;if(w.endsWith('^'))w=w.slice(0,-1)+' (FK)';
+L+=`<line class="l" x1="${x}" y1="${y}" x2="${ox}" y2="${oy}"/>`;
+O+=`<ellipse class="o" cx="${ox}" cy="${oy}" rx="${Math.max(30,w.length*2.95+10)}" ry="17"/><text class="${pk?'pk':u?'uq':''}" x="${ox}" y="${oy+4}">${w}</text>`}});
+Bx+=`<rect class="e" x="${x-90}" y="${y-23}" width="180" height="46" rx="3"/><text class="et" x="${x}" y="${y+4}">${n}</text>`}
+R.forEach(([n,A,la,B,lb],i)=>{const[dx,dy]=dp[i],hw=Math.max(48,n.length*3.4+22),hh=26;
+D+=`<polygon class="r" points="${dx-hw},${dy} ${dx},${dy-hh} ${dx+hw},${dy} ${dx},${dy+hh}"/><text class="rt" x="${dx}" y="${dy+4}">${n}</text>`;
+if(A==B){[[la,1],[lb,-1]].forEach(([l,sg])=>{const[ex,ey]=c[A],vx=dx-ex,vy=dy-ey,vl=Math.hypot(vx,vy),px=-vy/vl*sg,py=vx/vl*sg,qx=(ex+dx)/2+px*90,qy=(ey+dy)/2+py*90,t=.3,m=1-t,x=m*m*ex+2*t*m*qx+t*t*dx,y=m*m*ey+2*t*m*qy+t*t*dy;
+L+=`<path class="l" d="M${ex} ${ey}Q${qx} ${qy} ${dx} ${dy}"/>`;T+=`<text class="c" x="${x+px*20}" y="${y+py*20+4}">${l}</text>`})}
+else{L+=dbl(c[A][0],c[A][1],dx,dy,tot(la))+dbl(c[B][0],c[B][1],dx,dy,tot(lb));T+=lab(A,dp[i],la)+lab(B,dp[i],lb)}});
+const S=document.getElementById('s');S.innerHTML=L+O+Bx+D+T;
+let v=[0,0,10000,6200];const up=()=>S.setAttribute('viewBox',v.join(' '));up();
+S.onwheel=e=>{e.preventDefault();const r=S.getBoundingClientRect(),f=e.deltaY>0?1.15:1/1.15,mx=v[0]+(e.clientX-r.left)/r.width*v[2],my=v[1]+(e.clientY-r.top)/r.height*v[3];v=[mx-(mx-v[0])*f,my-(my-v[1])*f,v[2]*f,v[3]*f];up()};
+let g;S.onpointerdown=e=>{g=[e.clientX,e.clientY];S.setPointerCapture(e.pointerId)};
+S.onpointermove=e=>{if(!g)return;const r=S.getBoundingClientRect();v[0]-=(e.clientX-g[0])/r.width*v[2];v[1]-=(e.clientY-g[1])/r.height*v[3];g=[e.clientX,e.clientY];up()};
+S.onpointerup=()=>g=null;
+</script></body></html>

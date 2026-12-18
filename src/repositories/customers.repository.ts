@@ -276,16 +276,15 @@ export const updateCustomerStatus = async (
 
     const actorEmployeeId = await findActorEmployeeId(client, input.actorUserId);
 
-    const targetResult = await client.query<{
-      customer_id: string;
+    const userLockResult = await client.query<{
+      user_id: string;
       status: CustomerUserStatus;
     }>(
       `
         SELECT
-          u.user_id::text AS customer_id,
+          u.user_id::text AS user_id,
           u.status
         FROM users AS u
-        INNER JOIN customers AS c ON c.user_id = u.user_id
         WHERE u.user_id = $1::bigint
         FOR UPDATE OF u
         LIMIT 1
@@ -293,20 +292,43 @@ export const updateCustomerStatus = async (
       [input.customerId],
     );
 
-    const target = targetResult.rows[0];
+    const userLock = userLockResult.rows[0];
 
-    if (!target) {
+    if (!userLock) {
       await client.query("ROLLBACK");
       return null;
     }
 
-    if (target.status === input.status) {
+    const customerLockResult = await client.query<{
+      customer_id: string;
+      approval_status: "PENDING" | "APPROVED" | "REJECTED";
+    }>(
+      `
+        SELECT
+          c.user_id::text AS customer_id,
+          c.approval_status
+        FROM customers AS c
+        WHERE c.user_id = $1::bigint
+        FOR UPDATE OF c
+        LIMIT 1
+      `,
+      [input.customerId],
+    );
+
+    const customerLock = customerLockResult.rows[0];
+
+    if (!customerLock) {
+      await client.query("ROLLBACK");
+      return null;
+    }
+
+    if (userLock.status === input.status) {
       throw new ConflictError(
         `Customer status is already ${input.status}`,
       );
     }
 
-    const previousStatus = target.status;
+    const previousStatus = userLock.status;
 
     const updatedResult = await client.query<{
       status: CustomerUserStatus;
@@ -338,7 +360,7 @@ export const updateCustomerStatus = async (
         : "CUSTOMER_REACTIVATED";
 
     const details: Record<string, unknown> = {
-      customer_id: target.customer_id,
+      customer_id: customerLock.customer_id,
       previous_status: previousStatus,
       new_status: updatedRow.status,
       updated_by_employee_id: actorEmployeeId,

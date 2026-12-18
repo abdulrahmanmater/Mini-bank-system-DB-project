@@ -2,14 +2,26 @@
 
 ## Verification
 
-- Verified against the live PostgreSQL database on 2026-12-13 using read-only introspection.
-- Server: PostgreSQL 18.4.
-- Database: `mini_bank_system`.
-- Schema: `public`.
-- Base tables: 16. No views or materialized views were found.
-- Extensions: `plpgsql` only. `gen_random_uuid()` is provided by PostgreSQL.
-- No schema or data changes were made during verification.
-- `docs/Database Documentation.txt` is the original high-level design document. This file reflects the live database.
+- **Latest recorded direct verification:** read-only introspection of the live PostgreSQL database on **2026-12-13**.
+- **Server:** PostgreSQL 18.4.
+- **Database:** `mini_bank_system`.
+- **Schema:** `public`.
+- **Recorded inventory:** 16 base tables; no views or materialized views; `plpgsql` listed as the only extension. `gen_random_uuid()` is provided by PostgreSQL.
+- **Changes during that verification:** none. The inspection was read-only.
+- **Freshness limitation:** this is a historical snapshot of the database as inspected on 2026-12-13. It was **not re-introspected during the documentation review on 2026-12-18**. Do not treat it as proof that the live database has remained identical since then.
+- **Repository limitation:** the tracked repository contains no `.sql` schema/DDL files, migrations, or seed scripts from which the physical schema can be reconstructed independently. The backend source uses the existing database; it is not a complete definition of all database objects.
+- `docs/Database Documentation.txt` is the original high-level design document. The detailed tables, columns, constraints, indexes, triggers, functions, and reference data below describe the 2026-12-13 live-database snapshot, not a generated migration baseline.
+
+No schema or data changes were made as part of the documentation review on 2026-12-18.
+
+## Agent and Developer Usage Rules
+
+1. Treat the **live PostgreSQL database** as the source of truth for the current physical schema. This Markdown file is a dated reference snapshot.
+2. Before relying on a table, column, enum value, constraint, index, trigger, function, or seeded reference row, check whether a later database change has occurred since **2026-12-13**.
+3. Do not infer a database constraint from backend validation or application logic. Likewise, do not infer that application code uses every database object documented here.
+4. Do not modify the live schema, add migrations, or change the ERD/schema design without the user's explicit approval.
+5. When fresh read-only introspection is performed, update the verification date and affected inventory sections together. Record exactly which database/schema were inspected and whether the inspection made any changes.
+6. Keep application-level rules separate from database-enforced rules. In particular, `validate_transaction_consistency()` is documented as present but unattached to a trigger in the 2026-12-13 snapshot; do not describe its rules as automatically enforced by PostgreSQL without new verification.
 
 ## Conventions
 
@@ -74,74 +86,74 @@
 | `employees`           | `employee_number`          | `varchar(30)`              | NO   | —                                     |
 | `employees`           | `job_title`                | `varchar(50)`              | NO   | —                                     |
 | `employees`           | `hire_date`                | `date`                     | NO   | —                                     |
-| `failed_attempts`     | `failed_attempt_id`        | `bigint`                   | NO   | `GENERATED ALWAYS AS IDENTITY`        |
-| `failed_attempts`     | `user_id`                  | `bigint`                   | YES  | —                                     |
-| `failed_attempts`     | `attempt_type`             | `attempt_type`             | NO   | —                                     |
-| `failed_attempts`     | `transaction_type_id`      | `bigint`                   | YES  | —                                     |
-| `failed_attempts`     | `account_id`               | `bigint`                   | YES  | —                                     |
-| `failed_attempts`     | `attempted_amount`         | `numeric(15,2)`            | YES  | —                                     |
-| `failed_attempts`     | `failure_reason`           | `varchar(255)`             | NO   | —                                     |
-| `failed_attempts`     | `ip_address`               | `inet`                     | YES  | —                                     |
-| `failed_attempts`     | `created_at`               | `timestamptz`              | NO   | `CURRENT_TIMESTAMP`                   |
+| `failed_attempts`      | `failed_attempt_id`        | `bigint`                   | NO   | `GENERATED ALWAYS AS IDENTITY`        |
+| `failed_attempts`      | `user_id`                  | `bigint`                   | YES  | —                                     |
+| `failed_attempts`      | `attempt_type`             | `attempt_type`             | NO   | —                                     |
+| `failed_attempts`      | `transaction_type_id`      | `bigint`                   | YES  | —                                     |
+| `failed_attempts`      | `account_id`               | `bigint`                   | YES  | —                                     |
+| `failed_attempts`      | `attempted_amount`         | `numeric(15,2)`            | YES  | —                                     |
+| `failed_attempts`      | `failure_reason`           | `varchar(255)`             | NO   | —                                     |
+| `failed_attempts`      | `ip_address`               | `inet`                     | YES  | —                                     |
+| `failed_attempts`      | `created_at`               | `timestamptz`              | NO   | `CURRENT_TIMESTAMP`                   |
 | `fees`                | `fee_id`                   | `bigint`                   | NO   | `GENERATED ALWAYS AS IDENTITY`        |
 | `fees`                | `transaction_type_id`      | `bigint`                   | NO   | —                                     |
 | `fees`                | `fee_amount`               | `numeric(15,2)`            | NO   | `0`                                   |
 | `fees`                | `updated_by_employee_id`   | `bigint`                   | NO   | —                                     |
 | `fees`                | `updated_at`               | `timestamptz`              | NO   | `CURRENT_TIMESTAMP`                   |
-| `journal_entries`     | `journal_entry_id`         | `bigint`                   | NO   | `GENERATED ALWAYS AS IDENTITY`        |
-| `journal_entries`     | `transaction_id`           | `bigint`                   | NO   | —                                     |
-| `journal_entries`     | `description`              | `text`                     | YES  | —                                     |
-| `journal_entries`     | `entry_date`               | `timestamptz`              | NO   | `CURRENT_TIMESTAMP`                   |
-| `journal_entries`     | `created_at`               | `timestamptz`              | NO   | `CURRENT_TIMESTAMP`                   |
-| `journal_entry_lines` | `journal_entry_line_id`    | `bigint`                   | NO   | `GENERATED ALWAYS AS IDENTITY`        |
-| `journal_entry_lines` | `journal_entry_id`         | `bigint`                   | NO   | —                                     |
-| `journal_entry_lines` | `ledger_account_id`        | `bigint`                   | NO   | —                                     |
-| `journal_entry_lines` | `bank_account_id`          | `bigint`                   | YES  | —                                     |
-| `journal_entry_lines` | `debit`                    | `numeric(15,2)`            | NO   | `0`                                   |
-| `journal_entry_lines` | `credit`                   | `numeric(15,2)`            | NO   | `0`                                   |
-| `ledger_accounts`     | `ledger_account_id`        | `bigint`                   | NO   | `GENERATED ALWAYS AS IDENTITY`        |
-| `ledger_accounts`     | `account_code`             | `varchar(30)`              | NO   | —                                     |
-| `ledger_accounts`     | `name`                     | `varchar(100)`             | NO   | —                                     |
-| `ledger_accounts`     | `account_category`         | `ledger_account_category`  | NO   | —                                     |
-| `ledger_accounts`     | `parent_account_id`        | `bigint`                   | YES  | —                                     |
-| `ledger_accounts`     | `is_active`                | `boolean`                  | NO   | `true`                                |
-| `sessions`            | `session_id`               | `uuid`                     | NO   | `gen_random_uuid()`                   |
-| `sessions`            | `user_id`                  | `bigint`                   | NO   | —                                     |
-| `sessions`            | `session_token_hash`       | `varchar(255)`             | NO   | —                                     |
-| `sessions`            | `expires_at`               | `timestamptz`              | NO   | —                                     |
-| `sessions`            | `created_at`               | `timestamptz`              | NO   | `CURRENT_TIMESTAMP`                   |
-| `sessions`            | `last_activity_at`         | `timestamptz`              | NO   | `CURRENT_TIMESTAMP`                   |
-| `transaction_limits`  | `limit_id`                 | `bigint`                   | NO   | `GENERATED ALWAYS AS IDENTITY`        |
-| `transaction_limits`  | `transaction_type_id`      | `bigint`                   | NO   | —                                     |
-| `transaction_limits`  | `daily_limit`              | `numeric(15,2)`            | NO   | —                                     |
-| `transaction_limits`  | `updated_by_employee_id`   | `bigint`                   | NO   | —                                     |
-| `transaction_limits`  | `updated_at`               | `timestamptz`              | NO   | `CURRENT_TIMESTAMP`                   |
-| `transaction_types`   | `transaction_type_id`      | `bigint`                   | NO   | `GENERATED ALWAYS AS IDENTITY`        |
-| `transaction_types`   | `name`                     | `varchar(30)`              | NO   | —                                     |
-| `transaction_types`   | `description`              | `text`                     | YES  | —                                     |
-| `transactions`        | `transaction_id`           | `bigint`                   | NO   | `GENERATED ALWAYS AS IDENTITY`        |
-| `transactions`        | `transaction_type_id`      | `bigint`                   | NO   | —                                     |
-| `transactions`        | `source_account_id`        | `bigint`                   | YES  | —                                     |
-| `transactions`        | `destination_account_id`   | `bigint`                   | YES  | —                                     |
-| `transactions`        | `initiated_by_user_id`     | `bigint`                   | NO   | —                                     |
-| `transactions`        | `processed_by_employee_id` | `bigint`                   | YES  | —                                     |
-| `transactions`        | `amount`                   | `numeric(15,2)`            | NO   | —                                     |
-| `transactions`        | `fee_amount`               | `numeric(15,2)`            | NO   | `0`                                   |
-| `transactions`        | `status`                   | `transaction_status`       | NO   | `'PENDING'::transaction_status`       |
-| `transactions`        | `reference_transaction_id` | `bigint`                   | YES  | —                                     |
-| `transactions`        | `idempotency_key`          | `uuid`                     | YES  | —                                     |
-| `transactions`        | `description`              | `text`                     | YES  | —                                     |
-| `transactions`        | `created_at`               | `timestamptz`              | NO   | `CURRENT_TIMESTAMP`                   |
-| `transactions`        | `completed_at`             | `timestamptz`              | YES  | —                                     |
-| `users`               | `user_id`                  | `bigint`                   | NO   | `GENERATED ALWAYS AS IDENTITY`        |
-| `users`               | `full_name`                | `varchar(100)`             | NO   | —                                     |
-| `users`               | `email`                    | `varchar(255)`             | NO   | —                                     |
-| `users`               | `password_hash`            | `varchar(255)`             | NO   | —                                     |
-| `users`               | `phone`                    | `varchar(20)`              | NO   | —                                     |
-| `users`               | `role`                     | `user_role`                | NO   | —                                     |
-| `users`               | `status`                   | `user_status`              | NO   | `'ACTIVE'::user_status`               |
-| `users`               | `created_at`               | `timestamptz`              | NO   | `CURRENT_TIMESTAMP`                   |
-| `users`               | `updated_at`               | `timestamptz`              | NO   | `CURRENT_TIMESTAMP`                   |
+| `journal_entries`      | `journal_entry_id`         | `bigint`                   | NO   | `GENERATED ALWAYS AS IDENTITY`        |
+| `journal_entries`      | `transaction_id`           | `bigint`                   | NO   | —                                     |
+| `journal_entries`      | `description`              | `text`                     | YES  | —                                     |
+| `journal_entries`      | `entry_date`               | `timestamptz`              | NO   | `CURRENT_TIMESTAMP`                   |
+| `journal_entries`      | `created_at`               | `timestamptz`              | NO   | `CURRENT_TIMESTAMP`                   |
+| `journal_entry_lines`  | `journal_entry_line_id`    | `bigint`                   | NO   | `GENERATED ALWAYS AS IDENTITY`        |
+| `journal_entry_lines`  | `journal_entry_id`         | `bigint`                   | NO   | —                                     |
+| `journal_entry_lines`  | `ledger_account_id`        | `bigint`                   | NO   | —                                     |
+| `journal_entry_lines`  | `bank_account_id`          | `bigint`                   | YES  | —                                     |
+| `journal_entry_lines`  | `debit`                    | `numeric(15,2)`            | NO   | `0`                                   |
+| `journal_entry_lines`  | `credit`                   | `numeric(15,2)`            | NO   | `0`                                   |
+| `ledger_accounts`      | `ledger_account_id`        | `bigint`                   | NO   | `GENERATED ALWAYS AS IDENTITY`        |
+| `ledger_accounts`      | `account_code`             | `varchar(30)`              | NO   | —                                     |
+| `ledger_accounts`      | `name`                     | `varchar(100)`             | NO   | —                                     |
+| `ledger_accounts`      | `account_category`         | `ledger_account_category`  | NO   | —                                     |
+| `ledger_accounts`      | `parent_account_id`        | `bigint`                   | YES  | —                                     |
+| `ledger_accounts`      | `is_active`                | `boolean`                  | NO   | `true`                                |
+| `sessions`             | `session_id`               | `uuid`                     | NO   | `gen_random_uuid()`                   |
+| `sessions`             | `user_id`                  | `bigint`                   | NO   | —                                     |
+| `sessions`             | `session_token_hash`       | `varchar(255)`             | NO   | —                                     |
+| `sessions`             | `expires_at`               | `timestamptz`              | NO   | —                                     |
+| `sessions`             | `created_at`               | `timestamptz`              | NO   | `CURRENT_TIMESTAMP`                   |
+| `sessions`             | `last_activity_at`         | `timestamptz`              | NO   | `CURRENT_TIMESTAMP`                   |
+| `transaction_limits`   | `limit_id`                 | `bigint`                   | NO   | `GENERATED ALWAYS AS IDENTITY`        |
+| `transaction_limits`   | `transaction_type_id`      | `bigint`                   | NO   | —                                     |
+| `transaction_limits`   | `daily_limit`              | `numeric(15,2)`             | NO   | —                                     |
+| `transaction_limits`   | `updated_by_employee_id`   | `bigint`                   | NO   | —                                     |
+| `transaction_limits`   | `updated_at`               | `timestamptz`              | NO   | `CURRENT_TIMESTAMP`                   |
+| `transaction_types`    | `transaction_type_id`      | `bigint`                   | NO   | `GENERATED ALWAYS AS IDENTITY`        |
+| `transaction_types`    | `name`                     | `varchar(30)`               | NO   | —                                     |
+| `transaction_types`    | `description`              | `text`                     | YES  | —                                     |
+| `transactions`         | `transaction_id`           | `bigint`                   | NO   | `GENERATED ALWAYS AS IDENTITY`        |
+| `transactions`         | `transaction_type_id`      | `bigint`                   | NO   | —                                     |
+| `transactions`         | `source_account_id`        | `bigint`                   | YES  | —                                     |
+| `transactions`         | `destination_account_id`   | `bigint`                   | YES  | —                                     |
+| `transactions`         | `initiated_by_user_id`     | `bigint`                   | NO   | —                                     |
+| `transactions`         | `processed_by_employee_id` | `bigint`                   | YES  | —                                     |
+| `transactions`         | `amount`                   | `numeric(15,2)`             | NO   | —                                     |
+| `transactions`         | `fee_amount`               | `numeric(15,2)`             | NO   | `0`                                   |
+| `transactions`         | `status`                   | `transaction_status`       | NO   | `'PENDING'::transaction_status`       |
+| `transactions`         | `reference_transaction_id` | `bigint`                   | YES  | —                                     |
+| `transactions`         | `idempotency_key`          | `uuid`                     | YES  | —                                     |
+| `transactions`         | `description`              | `text`                     | YES  | —                                     |
+| `transactions`         | `created_at`               | `timestamptz`              | NO   | `CURRENT_TIMESTAMP`                   |
+| `transactions`         | `completed_at`             | `timestamptz`              | YES  | —                                     |
+| `users`                | `user_id`                  | `bigint`                   | NO   | `GENERATED ALWAYS AS IDENTITY`        |
+| `users`                | `full_name`                | `varchar(100)`              | NO   | —                                     |
+| `users`                | `email`                    | `varchar(255)`              | NO   | —                                     |
+| `users`                | `password_hash`            | `varchar(255)`              | NO   | —                                     |
+| `users`                | `phone`                    | `varchar(20)`               | NO   | —                                     |
+| `users`                | `role`                     | `user_role`                 | NO   | —                                     |
+| `users`                | `status`                   | `user_status`               | NO   | `'ACTIVE'::user_status`               |
+| `users`                | `created_at`               | `timestamptz`               | NO   | `CURRENT_TIMESTAMP`                   |
+| `users`                | `updated_at`               | `timestamptz`               | NO   | `CURRENT_TIMESTAMP`                   |
 
 ## Primary Keys
 
@@ -190,12 +202,12 @@
 | `sessions.user_id`                          | `users.user_id`                         | `CASCADE`  |
 | `transaction_limits.transaction_type_id`    | `transaction_types.transaction_type_id` | `RESTRICT` |
 | `transaction_limits.updated_by_employee_id` | `employees.user_id`                     | `RESTRICT` |
-| `transactions.destination_account_id`       | `bank_accounts.account_id`              | `RESTRICT` |
+| `transactions.destination_account_id`      | `bank_accounts.account_id`              | `RESTRICT` |
 | `transactions.initiated_by_user_id`         | `users.user_id`                         | `RESTRICT` |
-| `transactions.processed_by_employee_id`     | `employees.user_id`                     | `RESTRICT` |
-| `transactions.reference_transaction_id`     | `transactions.transaction_id`           | `RESTRICT` |
+| `transactions.processed_by_employee_id`    | `employees.user_id`                     | `RESTRICT` |
+| `transactions.reference_transaction_id`    | `transactions.transaction_id`           | `RESTRICT` |
 | `transactions.source_account_id`            | `bank_accounts.account_id`              | `RESTRICT` |
-| `transactions.transaction_type_id`          | `transaction_types.transaction_type_id` | `RESTRICT` |
+| `transactions.transaction_type_id`         | `transaction_types.transaction_type_id` | `RESTRICT` |
 
 ## Unique Constraints
 
@@ -241,7 +253,7 @@
 | `transaction_limits`  | `transaction_limits_positive`           | `daily_limit > 0`                                                                                                                                              |
 | `transactions`        | `transactions_amount_positive`          | `amount > 0`                                                                                                                                                   |
 | `transactions`        | `transactions_completed_at_consistency` | `COMPLETED`/`REVERSED` require `completed_at`; `PENDING`/`FAILED` require `completed_at IS NULL`                                                               |
-| `transactions`        | `transactions_distinct_accounts`        | If both accounts are present, source and destination must differ                                                                                               |
+| `transactions`        | `transactions_distinct_accounts`        | If both accounts are present, source and destination must differ                                                                                              |
 | `transactions`        | `transactions_fee_nonnegative`          | `fee_amount >= 0`                                                                                                                                              |
 
 ## Additional Non-Unique Indexes
@@ -262,9 +274,9 @@
 | `ledger_accounts`     | `ix_ledger_accounts_parent_account_id`     | `parent_account_id`                                   |
 | `sessions`            | `ix_sessions_expires_at`                   | `expires_at`                                          |
 | `transactions`        | `ix_transactions_created_at`               | `created_at`                                          |
-| `transactions`        | `ix_transactions_destination_account_id`   | `destination_account_id`                              |
+| `transactions`        | `ix_transactions_destination_account_id`  | `destination_account_id`                              |
 | `transactions`        | `ix_transactions_initiated_by_user_id`     | `initiated_by_user_id`                                |
-| `transactions`        | `ix_transactions_processed_by_employee_id` | `processed_by_employee_id`                            |
+| `transactions`        | `ix_transactions_processed_by_employee_id`| `processed_by_employee_id`                            |
 | `transactions`        | `ix_transactions_source_account_id`        | `source_account_id`                                   |
 | `transactions`        | `ix_transactions_status_created_at`        | `status`, `created_at`                                |
 
@@ -297,7 +309,7 @@ Do not assume these transaction-shape rules are enforced by the database.
 ## Key Relationships
 
 | Relationship                                | Cardinality | Notes                                                                                                            |
-| ------------------------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------- |
+| ------------------------------------------- | ----------- | --------------------------------------------------------------------------------------------------------------- |
 | `users` -> `customers`                      | 1 : 0..1    | Subtype table keyed by `user_id`                                                                                 |
 | `users` -> `employees`                      | 1 : 0..1    | Subtype table keyed by `user_id`                                                                                 |
 | `users` -> `sessions`                       | 1 : 0..1    | `sessions.user_id` is unique                                                                                     |
@@ -306,24 +318,24 @@ Do not assume these transaction-shape rules are enforced by the database.
 | `users` -> `transactions`                   | 1 : 0..N    | Through `initiated_by_user_id`                                                                                   |
 | `customers` -> `bank_accounts`              | 1 : 0..N    | At most one non-`CLOSED` account per customer; closed history may contain multiple rows                          |
 | `employees` -> `bank_accounts`              | 1 : 0..N    | Through `opened_by_employee_id`                                                                                  |
-| `account_types` -> `bank_accounts`          | 1 : 0..N    |                                                                                                                  |
-| `customers` -> `beneficiaries`              | 1 : 0..N    |                                                                                                                  |
-| `bank_accounts` -> `beneficiaries`          | 1 : 0..N    | Through `beneficiary_account_id`                                                                                 |
-| `employees` -> `customers`                  | 1 : 0..N    | Through `reviewed_by`                                                                                            |
-| `transaction_types` -> `transactions`       | 1 : 0..N    |                                                                                                                  |
-| `bank_accounts` -> `transactions`           | 1 : 0..N    | As source or destination; two separate foreign keys                                                              |
-| `employees` -> `transactions`               | 1 : 0..N    | Through `processed_by_employee_id`                                                                               |
-| `transactions` -> `journal_entries`         | 1 : 0..1    | `journal_entries.transaction_id` is unique                                                                       |
-| `journal_entries` -> `journal_entry_lines`  | 1 : 0..N    | No DB constraint requires at least one line                                                                      |
-| `ledger_accounts` -> `journal_entry_lines`  | 1 : 0..N    |                                                                                                                  |
-| `ledger_accounts` -> `ledger_accounts`      | 1 : 0..N    | Self-reference through `parent_account_id`                                                                       |
-| `transactions` -> `transactions`            | 1 : 0..1    | Self-reference through `reference_transaction_id`; partial unique index allows at most one reversal per original |
-| `transaction_types` -> `fees`               | 1 : 0..1    | `fees.transaction_type_id` is unique                                                                             |
-| `transaction_types` -> `transaction_limits` | 1 : 0..1    | `transaction_limits.transaction_type_id` is unique                                                               |
-| `transaction_types` -> `failed_attempts`    | 1 : 0..N    |                                                                                                                  |
-| `bank_accounts` -> `failed_attempts`        | 1 : 0..N    |                                                                                                                  |
-| `employees` -> `fees`                       | 1 : 0..N    | Through `updated_by_employee_id`                                                                                 |
-| `employees` -> `transaction_limits`         | 1 : 0..N    | Through `updated_by_employee_id`                                                                                 |
+| `account_types` -> `bank_accounts`           | 1 : 0..N    |                                                                                                                  |
+| `customers` -> `beneficiaries`               | 1 : 0..N    |                                                                                                                  |
+| `bank_accounts` -> `beneficiaries`           | 1 : 0..N    | Through `beneficiary_account_id`                                                                                 |
+| `employees` -> `customers`                   | 1 : 0..N    | Through `reviewed_by`                                                                                            |
+| `transaction_types` -> `transactions`        | 1 : 0..N    |                                                                                                                  |
+| `bank_accounts` -> `transactions`            | 1 : 0..N    | As source or destination; two separate foreign keys                                                            |
+| `employees` -> `transactions`                | 1 : 0..N    | Through `processed_by_employee_id`                                                                               |
+| `transactions` -> `journal_entries`          | 1 : 0..1    | `journal_entries.transaction_id` is unique                                                                       |
+| `journal_entries` -> `journal_entry_lines`   | 1 : 0..N    | No DB constraint requires at least one line                                                                      |
+| `ledger_accounts` -> `journal_entry_lines`   | 1 : 0..N    |                                                                                                                  |
+| `ledger_accounts` -> `ledger_accounts`       | 1 : 0..N    | Self-reference through `parent_account_id`                                                                       |
+| `transactions` -> `transactions`             | 1 : 0..1    | Self-reference through `reference_transaction_id`; partial unique index allows at most one reversal per original |
+| `transaction_types` -> `fees`                 | 1 : 0..1    | `fees.transaction_type_id` is unique                                                                             |
+| `transaction_types` -> `transaction_limits`  | 1 : 0..1    | `transaction_limits.transaction_type_id` is unique                                                               |
+| `transaction_types` -> `failed_attempts`     | 1 : 0..N    |                                                                                                                  |
+| `bank_accounts` -> `failed_attempts`         | 1 : 0..N    |                                                                                                                  |
+| `employees` -> `fees`                         | 1 : 0..N    | Through `updated_by_employee_id`                                                                                |
+| `employees` -> `transaction_limits`           | 1 : 0..N    | Through `updated_by_employee_id`                                                                                |
 
 ## Reference Data Present in the Database
 
@@ -340,7 +352,7 @@ Do not assume these transaction-shape rules are enforced by the database.
 | --- | ------------ | ---------------------------------------------- |
 | 1   | `DEPOSIT`    | Cash deposit into a bank account               |
 | 2   | `WITHDRAWAL` | Cash withdrawal from a bank account            |
-| 3   | `TRANSFER`   | Internal transfer between bank accounts        |
+| 3   | `TRANSFER`   | Internal transfer between bank accounts       |
 | 4   | `REVERSAL`   | Reversal of a previously completed transaction |
 
 ### Ledger accounts
@@ -383,7 +395,7 @@ Deposit 1,000 EGP:
 
 | Ledger account                        | Debit | Credit |
 | ------------------------------------- | ----- | ------ |
-| Bank Cash (`1000`, ASSET)             | 1,000 | —      |
+| Bank Cash (`1000`, ASSET)              | 1,000 | —      |
 | Customer Deposits (`2000`, LIABILITY) | —     | 1,000  |
 
 Withdrawal 100 EGP with 10 EGP fee:
@@ -402,13 +414,14 @@ Transfer 500 EGP with 10 EGP fee:
 | Receiver Customer Deposits (`2000`, LIABILITY) | —     | 500    |
 | Transfer Fee Revenue (`4000`, REVENUE)         | —     | 10     |
 
-These examples come from `docs/Database Documentation.txt` and are consistent with the seeded ledger accounts and fees.
+These examples come from `docs/Database Documentation.txt` and are consistent with the seeded ledger accounts and fees in the 2026-12-13 snapshot.
 
 ## Notes and Unverified Items
 
-- No views, materialized views, or row-level security policies were found.
-- There are no migration, DDL, or seed files in the repository. The schema exists only in the live database.
-- The original design document is high-level and does not list every data type, constraint, or index. This file uses the live database as the authority.
-- The following are application-level rules and are not enforced by the current database: journal balance, minimum journal line count, customer approval before operations, account `ACTIVE` status, sufficient balance, daily limit checks, and account-closure rules beyond the `closed_at`/`status` consistency check.
-- `validate_transaction_consistency()` is present but unattached; its rules are not active.
-- No trigger updates `users.updated_at`, `sessions.last_activity_at`, `fees.updated_at`, or `transaction_limits.updated_at`; these columns only have defaults.
+- No views, materialized views, or row-level security policies were found in the 2026-12-13 inspection.
+- There are no migration, DDL, or seed files in the repository. The schema exists only in the live database and this historical snapshot.
+- The original design document is high-level and does not list every data type, constraint, or index. This file uses the live database as its authority for the recorded snapshot.
+- The following are application-level rules and are not enforced by the current database snapshot: journal balance, minimum journal line count, customer approval before operations, account `ACTIVE` status, sufficient balance, daily limit checks, and account-closure rules beyond the `closed_at`/`status` consistency check.
+- `validate_transaction_consistency()` is present but unattached; its rules are not active through a trigger in the recorded snapshot.
+- No trigger updates `users.updated_at`, `sessions.last_activity_at`, `fees.updated_at`, or `transaction_limits.updated_at`; these columns have defaults only in the recorded snapshot.
+- The current backend does not update `sessions.last_activity_at` during authenticated requests.

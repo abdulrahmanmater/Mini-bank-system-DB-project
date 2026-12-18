@@ -1,432 +1,605 @@
 # Mini Banking System
-## Database Documentation — Version 1.0
+## Database Documentation — Version 1.1
 
-## 1. Project Overview
+**آخر مراجعة توثيقية:** 2026-12-18  
+**مرجع بنية قاعدة البيانات:** `docs/DATABASE_SCHEMA.md`، المبني على فحص PostgreSQL مباشر بتاريخ 2026-12-13.
 
-مشروع Mini Banking System هو نظام بنكي مصغر يسمح للعملاء بإنشاء حسابات بنكية وتنفيذ العمليات المالية الداخلية، مع وجود موظفين مسؤولين عن مراجعة العملاء وإدارة الحسابات وتنفيذ بعض العمليات.
-
-تم تصميم قاعدة البيانات باستخدام PostgreSQL، مع الاعتماد على نظام Double-Entry Bookkeeping لتسجيل العمليات المالية محاسبيًا.
-
-### نطاق المشروع
-
-- العملة المستخدمة: EGP فقط.
-- يوجد فرع افتراضي واحد.
-- أنواع الحسابات: Savings وCurrent.
-- العميل يستطيع تنفيذ التحويلات الداخلية.
-- الموظف يستطيع تنفيذ الإيداع والسحب.
-- الموظف يراجع طلبات تسجيل العملاء.
-- النظام يدعم الرسوم والحدود اليومية.
-- النظام يحتفظ بسجل للعمليات ومحاولات العمليات الفاشلة.
+> هذا الملف يشرح تصميم قاعدة البيانات وعلاقاتها واستخدامها. أما `docs/DATABASE_SCHEMA.md` فهو المرجع التفصيلي لأنواع الأعمدة والقيود والفهارس والـTriggers التي وُجدت فعليًا في قاعدة البيانات. لا تعتبر أي قاعدة عمل موجودة هنا قيدًا في PostgreSQL إلا إذا كانت موثقة في ملف الـSchema كـConstraint أو Index أو Trigger فعلي.
 
 ---
 
-## 2. Database Design
+## 1. Project Overview
 
-تتكون قاعدة البيانات من 16 جدولًا، ويمكن تقسيمها حسب وظيفتها:
+Mini Banking System هو مشروع بنكي مصغر يركز على إدارة العملاء والموظفين والحسابات البنكية والعمليات المالية الداخلية، مع تسجيل الحركة المالية باستخدام **Double-Entry Bookkeeping**.
 
-| المجموعة | الجداول |
-|---|---|
-| المستخدمون والصلاحيات | USERS, EMPLOYEES, CUSTOMERS |
-| الحسابات البنكية | ACCOUNT_TYPES, BANK_ACCOUNTS |
-| العمليات المالية | TRANSACTION_TYPES, TRANSACTIONS |
-| المحاسبة | LEDGER_ACCOUNTS, JOURNAL_ENTRIES, JOURNAL_ENTRY_LINES |
-| التحويلات والإعدادات | BENEFICIARIES, FEES, TRANSACTION_LIMITS |
-| المتابعة والأمان | AUDIT_LOGS, FAILED_ATTEMPTS, SESSIONS |
+قاعدة البيانات مبنية باستخدام PostgreSQL، وتتكون بنيتها الموثقة من 16 جدولًا في schema باسم `public`.
+
+### نطاق النظام
+
+- العملة المستخدمة في قواعد العمل الحالية: EGP.
+- يوجد فرع افتراضي واحد.
+- أنواع الحسابات: `SAVINGS` و`CURRENT`.
+- العملاء يستطيعون إجراء تحويلات داخلية بين الحسابات.
+- الموظفون ينفذون الإيداعات والسحوبات، ويديرون بعض إجراءات العملاء والحسابات.
+- بيانات المستخدم منفصلة عن البيانات الوظيفية للموظف أو البيانات الشخصية الإضافية للعميل.
+- النظام يحتفظ بالعمليات المالية والقيود المحاسبية وسجلات التدقيق ومحاولات الفشل والجلسات.
+
+### مصادر الحقيقة
+
+1. `docs/DATABASE_SCHEMA.md`: البنية الفعلية التي تم فحصها مباشرةً في قاعدة البيانات بتاريخ 2026-12-13.
+2. كود الـBackend الحالي: يوضح كيف تستخدم الـAPI الجداول وكيف تنفّذ قواعد العمل.
+3. `docs/BUSINESS_RULES.md`: يوضح قواعد العمل المعتمدة، سواء نُفذت في الـBackend أو كانت خارج نطاق التنفيذ الحالي.
+
+لا يحتوي المستودع حاليًا على ملفات migrations أو DDL أو seed scripts تعيد إنشاء قاعدة البيانات من الصفر. قاعدة البيانات الحالية هي مصدر الحقيقة، وأي تعديل على الـSchema يحتاج موافقة صريحة.
+
+---
+
+## 2. Database Design at a Glance
+
+الجداول الستة عشر موزعة وظيفيًا كالتالي:
+
+| المجموعة | الجداول | المسؤولية |
+|---|---|---|
+| الهوية والأدوار | `users`, `customers`, `employees` | حسابات الدخول والأدوار والبيانات الإضافية للعملاء والموظفين |
+| الحسابات البنكية | `account_types`, `bank_accounts` | أنواع الحسابات وحسابات العملاء وأرصدتها |
+| العمليات المالية | `transaction_types`, `transactions` | أنواع العمليات ومحاولات/سجلات العمليات المالية |
+| المحاسبة | `ledger_accounts`, `journal_entries`, `journal_entry_lines` | دليل الحسابات ورؤوس القيود وتفاصيل المدين والدائن |
+| المستفيدون والإعدادات | `beneficiaries`, `fees`, `transaction_limits` | المستفيدون المحفوظون ورسوم العمليات وحدودها |
+| المتابعة والأمان | `audit_logs`, `failed_attempts`, `sessions` | التدقيق ومحاولات الفشل وجلسات الدخول |
+
+### Conventions وأنواع البيانات
+
+- معظم المفاتيح الأساسية أرقام `BIGINT GENERATED ALWAYS AS IDENTITY`.
+- `customers.user_id` و`employees.user_id` مفاتيح أساسية أيضًا، لكنها تشير إلى `users.user_id` وليست Identity مستقلة.
+- `sessions.session_id` من النوع `UUID` ويُنشأ باستخدام `gen_random_uuid()`.
+- المبالغ المالية تستخدم `NUMERIC(15,2)`، وليس `FLOAT`.
+- التواريخ التي تحتاج وقتًا ومنطقة زمنية تستخدم `TIMESTAMPTZ`، بينما تاريخ الميلاد والتعيين من النوع `DATE`.
+- قيم `ENUM` مستخدمة للحالات والأدوار وبعض التصنيفات الثابتة. أنواع الحسابات والعمليات نفسها مخزنة في جداول مرجعية، وليست ENUM types.
+- في كود Node.js وJWT، يجب تمثيل معرفات PostgreSQL من نوع `BIGINT` كسلاسل نصية `string` لتجنب فقدان الدقة في JavaScript.
 
 ---
 
 ## 3. Tables Description
 
-### 3.1 USERS
+### 3.1 `USERS` — الهوية الأساسية
 
-يمثل جميع مستخدمي النظام، سواء كانوا عملاء أو موظفين أو مديرين.
+يمثل جميع الحسابات التي يمكنها استخدام النظام، سواء كانت `CUSTOMER` أو `EMPLOYEE` أو `ADMIN`.
 
-أهم البيانات:
-- user_id: المعرف الأساسي للمستخدم.
-- full_name: الاسم الكامل.
-- email: البريد الإلكتروني.
-- password_hash: كلمة المرور بعد تشفيرها باستخدام Password Hashing.
-- phone: رقم الهاتف.
-- role: دور المستخدم.
-- status: حالة المستخدم.
-- created_at / updated_at: تاريخ الإنشاء والتحديث.
+أهم الأعمدة:
 
-كل مستخدم يمتلك Role واحدًا فقط.
+- `user_id`: المفتاح الأساسي.
+- `full_name`, `email`, `phone`: بيانات المستخدم الأساسية.
+- `password_hash`: ناتج Password Hashing لكلمة المرور؛ لا تُخزن كلمة المرور الأصلية.
+- `role`: الدور (`CUSTOMER`, `EMPLOYEE`, `ADMIN`).
+- `status`: حالة المستخدم (`ACTIVE`, `SUSPENDED`).
+- `created_at`, `updated_at`: وقت الإنشاء وآخر تحديث مسجل.
 
-### 3.2 EMPLOYEES
+البريد الإلكتروني ورقم الهاتف فريدان. لكل مستخدم دور واحد. لا يحتوي `USERS` على `national_id` أو `date_of_birth`؛ هذه البيانات موجودة في `CUSTOMERS`.
 
-يحتوي على البيانات الوظيفية للموظفين.
+### 3.2 `CUSTOMERS` — بيانات العميل
 
-- user_id: المفتاح الأساسي، ويرتبط أيضًا بجدول USERS.
-- employee_number: الرقم الوظيفي.
-- job_title: المسمى الوظيفي.
-- hire_date: تاريخ التعيين.
+يحتوي على البيانات الإضافية الخاصة بالمستخدم الذي يحمل دور `CUSTOMER`.
 
-المدير Admin يُعتبر موظفًا أيضًا، ولذلك يمتلك سجلًا في USERS وسجلًا في EMPLOYEES.
+- `user_id`: Primary Key وForeign Key إلى `USERS.user_id`.
+- `national_id`: الرقم القومي، وهو فريد.
+- `date_of_birth`: تاريخ الميلاد.
+- `address`: العنوان.
+- `approval_status`: `PENDING`, `APPROVED`, `REJECTED`.
+- `reviewed_by`: الموظف الذي راجع الطلب، ويرتبط بـ`EMPLOYEES.user_id`.
+- `reviewed_at`: وقت المراجعة.
 
-### 3.3 CUSTOMERS
+قيد `customers_review_fields_consistency` يضمن أن العميل `PENDING` لا يحمل `reviewed_by` أو `reviewed_at`، وأن العميل `APPROVED` أو `REJECTED` يحمل الاثنين.
 
-يحتوي على البيانات الإضافية الخاصة بالعملاء.
+### 3.3 `EMPLOYEES` — بيانات الموظف
 
-- user_id: المفتاح الأساسي والمرتبط بجدول USERS.
-- national_id: الرقم القومي.
-- date_of_birth: تاريخ الميلاد.
-- address: العنوان.
-- approval_status: حالة مراجعة العميل.
-- reviewed_by: الموظف الذي راجع الطلب.
-- reviewed_at: وقت المراجعة.
+يحتوي على البيانات الوظيفية الإضافية للمستخدم الذي يحمل دور `EMPLOYEE` أو `ADMIN`.
 
-حالات الموافقة:
-- PENDING
-- APPROVED
-- REJECTED
+- `user_id`: Primary Key وForeign Key إلى `USERS.user_id`.
+- `employee_number`: الرقم الوظيفي، وهو فريد.
+- `job_title`: المسمى الوظيفي.
+- `hire_date`: تاريخ التعيين.
 
-### 3.4 ACCOUNT_TYPES
+الـ`ADMIN` موظف أيضًا؛ لذلك يجب أن يكون له سجل في `USERS` وسجل مقابل في `EMPLOYEES`.
 
-يحدد أنواع الحسابات البنكية المتاحة.
+### العلاقة بين `USERS` و`CUSTOMERS` و`EMPLOYEES`
 
-- account_type_id: المعرف الأساسي.
-- name: اسم النوع.
-- description: وصف النوع.
+الجداول الثلاثة ليست ثلاث هويات منفصلة. `USERS` هو جدول الهوية الأساسي، و`CUSTOMERS` و`EMPLOYEES` جدولان فرعيان (Subtype Tables):
 
-الأنواع الموجودة:
-- SAVINGS
-- CURRENT
+- `CUSTOMER` يجب أن يكون له سجل واحد في `CUSTOMERS` ولا يكون له سجل في `EMPLOYEES`.
+- `EMPLOYEE` أو `ADMIN` يجب أن يكون له سجل واحد في `EMPLOYEES` ولا يكون له سجل في `CUSTOMERS`.
+- قاعدة البيانات تتحقق من ذلك باستخدام ثلاثة Deferred Constraint Triggers تستدعي `check_user_subtype_consistency()`، ويحدث التحقق عند نهاية الـTransaction.
+- لذلك يجب إنشاء صف `USERS` والصف الفرعي المناسب داخل Transaction واحدة.
 
-### 3.5 BANK_ACCOUNTS
+### 3.4 `ACCOUNT_TYPES` — أنواع الحسابات البنكية
 
-يمثل الحسابات البنكية الخاصة بالعملاء.
+جدول مرجعي لأنواع الحسابات المتاحة.
 
-- account_id: المعرف الأساسي.
-- account_number: رقم الحساب.
-- customer_id: صاحب الحساب.
-- account_type_id: نوع الحساب.
-- opened_by_employee_id: الموظف الذي فتح الحساب.
-- balance: الرصيد الحالي.
-- status: حالة الحساب.
-- opened_at: تاريخ فتح الحساب.
-- closed_at: تاريخ الإغلاق.
+- `account_type_id`: المفتاح الأساسي.
+- `name`: اسم النوع، وهو فريد.
+- `description`: وصف اختياري.
 
-حالات الحساب:
-- ACTIVE
-- FROZEN
-- CLOSED
+القيم المرجعية الموجودة في نسخة الـSchema التي تم فحصها:
 
-لا يسمح النظام بوجود أكثر من حساب غير مغلق للعميل نفسه.
+- `SAVINGS`
+- `CURRENT`
 
-### 3.6 TRANSACTION_TYPES
+اسم النوع ليس PostgreSQL ENUM؛ بل قيمة محفوظة في هذا الجدول.
 
-يحدد أنواع العمليات المالية.
+### 3.5 `BANK_ACCOUNTS` — حسابات العملاء البنكية
 
-الأنواع:
-- DEPOSIT
-- WITHDRAWAL
-- TRANSFER
-- REVERSAL
+يمثل الحساب البنكي الذي يحتفظ برصيد العميل.
 
-يُستخدم هذا الجدول لتحديد نوع العملية بدلًا من تكرار أسماء العمليات كنصوص في كل سجل.
+أهم الأعمدة:
 
-### 3.7 TRANSACTIONS
+- `account_id`: المفتاح الأساسي.
+- `account_number`: رقم الحساب، وهو فريد.
+- `customer_id`: صاحب الحساب، ويرتبط بـ`CUSTOMERS.user_id`.
+- `account_type_id`: نوع الحساب، ويرتبط بـ`ACCOUNT_TYPES`.
+- `opened_by_employee_id`: الموظف الذي فتح الحساب، ويرتبط بـ`EMPLOYEES.user_id`.
+- `balance`: الرصيد الحالي، من `NUMERIC(15,2)` ويبدأ افتراضيًا من صفر.
+- `status`: `ACTIVE`, `FROZEN`, `CLOSED`.
+- `opened_at`, `closed_at`: وقت الفتح ووقت الإغلاق.
 
-يمثل كل عملية مالية يحاول المستخدم تنفيذها.
+قيود مهمة:
 
-- transaction_id: المعرف الأساسي.
-- transaction_type_id: نوع العملية.
-- source_account_id: الحساب المصدر.
-- destination_account_id: الحساب المستقبِل.
-- initiated_by_user_id: المستخدم الذي بدأ العملية.
-- processed_by_employee_id: الموظف المسؤول عن تنفيذها عند الحاجة.
-- amount: مبلغ العملية.
-- fee_amount: الرسوم.
-- status: حالة العملية.
-- reference_transaction_id: العملية الأصلية المرتبطة بعملية العكس.
-- idempotency_key: مفتاح منع تكرار تنفيذ الطلب.
-- description: وصف العملية.
-- created_at: تاريخ الإنشاء.
-- completed_at: تاريخ اكتمال العملية.
+- `balance` لا يمكن أن يكون سالبًا.
+- `closed_at` يجب أن يكون موجودًا عندما تكون الحالة `CLOSED`، ويجب أن يكون `NULL` في الحالات الأخرى.
+- يوجد Partial Unique Index يضمن ألا يمتلك العميل أكثر من حساب واحد حالته ليست `CLOSED`. يمكن للعميل فتح حساب جديد بعد إغلاق حسابه السابق؛ القيد لا يمنع وجود عدة حسابات مغلقة تاريخيًا.
 
-حالات العملية:
-- PENDING
-- COMPLETED
-- FAILED
-- REVERSED
+### 3.6 `TRANSACTION_TYPES` — أنواع العمليات
 
-بعض الحقول تكون NULL حسب نوع العملية؛ فمثلًا عملية الإيداع لا تحتاج إلى حساب مصدر للعميل.
+جدول مرجعي لأنواع العمليات المالية، ويحتوي في البيانات المرجعية الحالية على:
 
-### 3.8 LEDGER_ACCOUNTS
+- `DEPOSIT`
+- `WITHDRAWAL`
+- `TRANSFER`
+- `REVERSAL`
 
-يمثل الحسابات المحاسبية المستخدمة في تسجيل الحركة المالية.
+الجدول يحتوي على `transaction_type_id` و`name` و`description`. اسم النوع فريد. هذه القيم ليست PostgreSQL ENUM؛ العمليات تشير إلى هذا الجدول عن طريق `transaction_type_id`.
 
-الحسابات الأساسية:
+### 3.7 `TRANSACTIONS` — العمليات المالية
+
+يسجل العملية المالية ويربطها بالمستخدم والحسابات ذات الصلة.
+
+أهم الأعمدة:
+
+- `transaction_id`: المفتاح الأساسي.
+- `transaction_type_id`: نوع العملية.
+- `source_account_id`, `destination_account_id`: الحساب المصدر والمستقبل، وقد يكون أحدهما `NULL` حسب نوع العملية.
+- `initiated_by_user_id`: المستخدم الذي بدأ العملية.
+- `processed_by_employee_id`: الموظف الذي نفذ العملية عندما ينطبق ذلك.
+- `amount`: مبلغ العملية.
+- `fee_amount`: الرسوم، وافتراضيها صفر.
+- `status`: `PENDING`, `COMPLETED`, `FAILED`, `REVERSED`.
+- `reference_transaction_id`: مرجع العملية الأصلية في حالة العكس.
+- `idempotency_key`: مفتاح UUID لمنع تكرار تنفيذ الطلب؛ العمود يقبل `NULL` على مستوى قاعدة البيانات.
+- `description`, `created_at`, `completed_at`: الوصف والتوقيتات.
+
+قيود مهمة:
+
+- `amount` يجب أن يكون أكبر من صفر، و`fee_amount` لا يمكن أن يكون سالبًا.
+- إذا وُجد الحساب المصدر والحساب المستقبل معًا، فلا يجوز أن يكونا الحساب نفسه.
+- `COMPLETED` و`REVERSED` يتطلبان `completed_at`، بينما `PENDING` و`FAILED` يتطلبان أن يكون `completed_at` هو `NULL`.
+- يوجد Partial Unique Index على `(initiated_by_user_id, idempotency_key)` عندما لا يكون المفتاح `NULL`.
+- يوجد Partial Unique Index على `reference_transaction_id` عندما لا يكون `NULL`؛ وبذلك لا يمكن ربط أكثر من عملية عكس واحدة بالعملية الأصلية نفسها.
+
+مهم: وجود صف في `TRANSACTIONS` لا يعني وحده أن العملية تمت بنجاح. يجب قراءة `status`، وربط العملية بالقيد المحاسبي عند الحاجة.
+
+### 3.8 `LEDGER_ACCOUNTS` — دليل الحسابات المحاسبية
+
+يمثل الحسابات المحاسبية العامة التي تُسجل عليها القيود. هذه الحسابات ليست حسابات العملاء البنكية الموجودة في `BANK_ACCOUNTS`.
+
+أهم الأعمدة:
+
+- `ledger_account_id`: المفتاح الأساسي.
+- `account_code`: كود الحساب، وهو فريد.
+- `name`: اسم الحساب.
+- `account_category`: تصنيف الحساب (`ASSET`, `LIABILITY`, `EQUITY`, `REVENUE`, `EXPENSE`).
+- `parent_account_id`: حساب أب اختياري، يشير إلى سجل آخر في الجدول نفسه.
+- `is_active`: هل الحساب المحاسبي نشط؟ افتراضيًا `true`.
+
+يوجد Check Constraint يمنع أن يكون الحساب أبًا لنفسه مباشرةً. لا يعني ذلك أن كل قواعد شجرة الحسابات الأخرى مفروضة تلقائيًا.
+
+الحسابات المرجعية الموجودة في نسخة الـSchema التي تم فحصها:
 
 | Code | Name | Category |
 |---|---|---|
-| 1000 | Bank Cash | ASSET |
-| 2000 | Customer Deposits | LIABILITY |
-| 4000 | Transfer Fee Revenue | REVENUE |
-| 4100 | Withdrawal Fee Revenue | REVENUE |
+| `1000` | Bank Cash | `ASSET` |
+| `2000` | Customer Deposits | `LIABILITY` |
+| `4000` | Transfer Fee Revenue | `REVENUE` |
+| `4100` | Withdrawal Fee Revenue | `REVENUE` |
 
-هذا الجدول لا يمثل حسابات العملاء البنكية؛ بل يمثل الحسابات المحاسبية التي تُسجل عليها القيود.
+### 3.9 `JOURNAL_ENTRIES` — رأس القيد المحاسبي
 
-### 3.9 JOURNAL_ENTRIES
+يمثل رأس القيد المرتبط بعملية مالية.
 
-يمثل رأس القيد المحاسبي المرتبط بالعملية المالية.
+- `journal_entry_id`: المفتاح الأساسي.
+- `transaction_id`: العملية المرتبطة بالقيد، وهو فريد؛ لذلك يمكن أن يرتبط بالعملية قيد واحد كحد أقصى.
+- `description`: وصف اختياري.
+- `entry_date`, `created_at`: وقت القيد ووقت إنشائه.
 
-- journal_entry_id: المعرف الأساسي.
-- transaction_id: العملية المرتبطة بالقيد.
-- description: وصف القيد.
-- entry_date: تاريخ القيد.
-- created_at: تاريخ الإنشاء.
+الـUnique Constraint يضمن عدم وجود أكثر من رأس قيد للمعاملة نفسها، لكنه لا يضمن أن كل Transaction لها Journal Entry.
 
-كل عملية مالية مكتملة لها قيد محاسبي واحد كحد أقصى.
+### 3.10 `JOURNAL_ENTRY_LINES` — تفاصيل القيد
 
-### 3.10 JOURNAL_ENTRY_LINES
+كل صف يمثل حركة على حساب محاسبي داخل قيد معين.
 
-يمثل تفاصيل القيد المحاسبي.
+- `journal_entry_line_id`: المفتاح الأساسي.
+- `journal_entry_id`: رأس القيد.
+- `ledger_account_id`: الحساب المحاسبي.
+- `bank_account_id`: حساب العميل البنكي المرتبط بالسطر، إن وجد؛ قد يكون `NULL`.
+- `debit`, `credit`: قيمتا المدين والدائن من `NUMERIC(15,2)`، وافتراضي كل منهما صفر.
 
-- journal_entry_line_id: المعرف الأساسي.
-- journal_entry_id: القيد المحاسبي.
-- ledger_account_id: الحساب المحاسبي.
-- bank_account_id: حساب العميل البنكي المرتبط بالسطر، إن وجد.
-- debit: المدين.
-- credit: الدائن.
+قيود قاعدة البيانات:
 
-كل سطر يحتوي على قيمة في المدين أو الدائن، وليس الاثنين معًا.
+- القيمتان لا يمكن أن تكونا سالبتين.
+- يجب أن تكون إحدى القيمتين موجبة والأخرى صفرًا تمامًا.
+- لا يوجد Constraint يضمن أن مجموع Debit يساوي مجموع Credit لكل Journal Entry.
+- لا يوجد Constraint يضمن أن يحتوي كل Journal Entry على سطر واحد على الأقل.
 
-ويجب أن يكون مجموع المدين مساويًا لمجموع الدائن في القيد الواحد. يتم ضمان ذلك بواسطة منطق الـ Backend.
+بالتالي، مسؤولية التأكد من توازن القيد واكتمال سطوره تقع على الـBackend. وجود Check Constraint على كل سطر لا يكفي وحده لإثبات توازن القيد ككل.
 
-### 3.11 BENEFICIARIES
+### 3.11 `BENEFICIARIES` — المستفيدون المحفوظون
 
-يحتوي على المستفيدين المحفوظين لدى العملاء لتسهيل التحويلات المستقبلية.
+يحتوي على الحسابات التي يحفظها العميل لتسهيل اختيارها عند التحويل مستقبلًا.
 
-- beneficiary_id: المعرف الأساسي.
-- customer_id: العميل الذي حفظ المستفيد.
-- beneficiary_account_id: الحساب البنكي للمستفيد.
-- nickname: اسم مختصر يختاره العميل.
-- created_at: تاريخ الإضافة.
+- `beneficiary_id`: المفتاح الأساسي.
+- `customer_id`: العميل الذي حفظ المستفيد.
+- `beneficiary_account_id`: الحساب البنكي للمستفيد.
+- `nickname`: اسم اختياري يختاره العميل، بحد أقصى 50 حرفًا.
+- `created_at`: وقت الإضافة.
 
-لا يمكن للعميل إضافة المستفيد نفسه أكثر من مرة.
+يوجد Unique Constraint على `(customer_id, beneficiary_account_id)` يمنع العميل من حفظ الحساب نفسه مرتين.
 
-### 3.12 FEES
+المستفيدون اختياريون: يمكن إجراء التحويل مباشرة باستخدام رقم الحساب دون حفظ مستفيد. إضافة المستفيد أو تعديله أو حذفه لا تنفذ أي حركة مالية.
 
-يحدد رسوم العمليات المالية.
+### 3.12 `FEES` — رسوم العمليات
 
-- fee_id: المعرف الأساسي.
-- transaction_type_id: نوع العملية.
-- fee_amount: قيمة الرسوم.
-- updated_by_employee_id: الموظف الذي عدّل الرسوم.
-- updated_at: وقت آخر تحديث.
+جدول الإعدادات الخاص برسوم أنواع العمليات.
 
-القيم المعتمدة:
+- `fee_id`: المفتاح الأساسي.
+- `transaction_type_id`: نوع العملية، وفريد داخل هذا الجدول؛ أي صف رسوم واحد كحد أقصى لكل نوع عملية.
+- `fee_amount`: قيمة الرسوم، ولا يمكن أن تكون سالبة.
+- `updated_by_employee_id`: الموظف الذي عدّل القيمة.
+- `updated_at`: وقت التحديث المسجل.
+
+القيم المرجعية الموثقة في فحص قاعدة البيانات وقواعد العمل:
 
 | Operation | Fee |
 |---|---:|
-| DEPOSIT | 0 EGP |
-| WITHDRAWAL | 10 EGP |
-| TRANSFER | 10 EGP |
-| REVERSAL | 0 EGP |
+| `DEPOSIT` | 0.00 EGP |
+| `WITHDRAWAL` | 10.00 EGP |
+| `TRANSFER` | 10.00 EGP |
+| `REVERSAL` | 0.00 EGP |
 
-### 3.13 TRANSACTION_LIMITS
+### 3.13 `TRANSACTION_LIMITS` — حدود العمليات
 
-يحتوي على الحدود المالية للعمليات.
+يحتوي على الحد المالي لكل نوع عملية عند وجود إعداد له.
 
-- limit_id: المعرف الأساسي.
-- transaction_type_id: نوع العملية.
-- daily_limit: الحد اليومي.
-- updated_by_employee_id: الموظف الذي عدّل الحد.
-- updated_at: وقت آخر تحديث.
+- `limit_id`: المفتاح الأساسي.
+- `transaction_type_id`: نوع العملية، وفريد داخل الجدول؛ أي صف حد واحد كحد أقصى لكل نوع.
+- `daily_limit`: الحد اليومي، ويجب أن يكون أكبر من صفر.
+- `updated_by_employee_id`: الموظف الذي عدّل القيمة.
+- `updated_at`: وقت التحديث المسجل.
 
-الحد اليومي المعتمد للتحويل: 50,000 EGP.
+الحد اليومي المرجعي للتحويل هو `50,000.00 EGP`. وجود القيمة في قاعدة البيانات لا يعني وجود API لإدارتها؛ إدارة الرسوم والحدود عبر Endpoints ليست ضمن الـAPI المنفذة حاليًا.
 
-### 3.14 AUDIT_LOGS
+### 3.14 `AUDIT_LOGS` — سجل التدقيق
 
-يحتفظ بسجل للأنشطة المهمة داخل النظام.
+يسجل الأنشطة المهمة التي تحتاج إلى تتبع ومراجعة.
 
-- audit_log_id: المعرف الأساسي.
-- user_id: المستخدم الذي نفذ النشاط.
-- action: نوع النشاط.
-- entity_type: نوع الكيان المتأثر.
-- entity_id: معرف السجل المتأثر.
-- details: تفاصيل إضافية بصيغة JSONB.
-- created_at: وقت حدوث النشاط.
+- `audit_log_id`: المفتاح الأساسي.
+- `user_id`: المستخدم المنفذ، ويسمح بـ`NULL`؛ وعند حذف المستخدم المشار إليه، يقوم الـFK بتحويل القيمة إلى `NULL` بدل حذف سجل التدقيق.
+- `action`: اسم النشاط كنص حتى 100 حرف.
+- `entity_type`: نوع الكيان، من ENUM باسم `audit_entity_type`.
+- `entity_id`: معرف السجل المتأثر، وقد يكون `NULL`.
+- `details`: تفاصيل إضافية بصيغة `JSONB`.
+- `created_at`: وقت التسجيل.
 
-يُستخدم هذا الجدول لأغراض التتبع والمراجعة.
+قيم `audit_entity_type` هي: `USERS`, `CUSTOMERS`, `EMPLOYEES`, `BANK_ACCOUNTS`, `TRANSACTIONS`, `FEES`, `TRANSACTION_LIMITS`.
 
-### 3.15 FAILED_ATTEMPTS
+في التطبيق الحالي تُكتب سجلات التدقيق داخل نفس Transaction الخاصة بعدد من العمليات، مثل مراجعة/تعليق العملاء، فتح الحسابات وتغيير حالتها، العمليات المالية المكتملة والعكس، وإدارة الموظفين. عمليات إدارة المستفيدين لا تكتب Audit Log حاليًا. توجد أيضًا API للقراءة فقط لسجلات التدقيق، وهي مخصصة للـ`ADMIN`.
 
-يسجل محاولات تسجيل الدخول أو تنفيذ العمليات المالية التي فشلت.
+### 3.15 `FAILED_ATTEMPTS` — محاولات الفشل
 
-- failed_attempt_id: المعرف الأساسي.
-- user_id: المستخدم.
-- attempt_type: نوع المحاولة.
-- transaction_type_id: نوع العملية المالية إن وجدت.
-- account_id: الحساب المرتبط بالمحاولة إن وجد.
-- attempted_amount: المبلغ الذي حاول المستخدم تنفيذه.
-- failure_reason: سبب الفشل.
-- ip_address: عنوان IP.
-- created_at: وقت المحاولة.
+يسجل محاولات الدخول أو العمليات المالية التي فشلت وفق شروط التسجيل في الـBackend.
 
-### 3.16 SESSIONS
+- `failed_attempt_id`: المفتاح الأساسي.
+- `user_id`: المستخدم، ويسمح بـ`NULL`.
+- `attempt_type`: `LOGIN` أو `FINANCIAL_TRANSACTION`.
+- `transaction_type_id`: نوع العملية المالية إن كانت المحاولة مالية.
+- `account_id`: الحساب المرتبط بالمحاولة إن وجد.
+- `attempted_amount`: المبلغ المطلوب، إن كان معروفًا.
+- `failure_reason`: وصف آمن لسبب الفشل، بحد أقصى 255 حرفًا.
+- `ip_address`: عنوان IP من النوع `INET`.
+- `created_at`: وقت المحاولة.
 
-يحتوي على جلسات المستخدمين النشطة.
+قيود مهمة:
 
-- session_id: معرف الجلسة.
-- user_id: المستخدم صاحب الجلسة.
-- session_token_hash: Hash لرمز الجلسة.
-- expires_at: وقت انتهاء الجلسة.
-- created_at: وقت إنشاء الجلسة.
-- last_activity_at: آخر نشاط.
+- `attempted_amount` يجب أن يكون `NULL` أو أكبر من صفر.
+- محاولة `LOGIN` يجب ألا تحتوي على `transaction_type_id` أو `account_id` أو `attempted_amount`.
+- محاولة `FINANCIAL_TRANSACTION` يجب أن تحتوي على `transaction_type_id`.
+- تسجيل محاولات الفشل لا يعني وجود سياسة Lockout أو حظر تلقائي؛ لا توجد هذه السياسة حاليًا.
 
-يسمح النظام بجلسة واحدة نشطة لكل مستخدم؛ تسجيل الدخول الجديد يستبدل الجلسة السابقة.
+التطبيق يسجل بيانات الدخول غير الصحيحة، وبعض حالات الفشل التجارية في العمليات المالية. تُسجل حالات الفشل المالية المؤهلة بعد Rollback باستخدام استعلام منفصل، وفشل التسجيل لا يحجب الخطأ الأصلي. لا توجد حاليًا API لقراءة `FAILED_ATTEMPTS`.
+
+### 3.16 `SESSIONS` — جلسات المستخدمين
+
+يحتوي على جلسة المستخدم الحالية.
+
+- `session_id`: معرف UUID، ويُستخدم كمعرف الجلسة.
+- `user_id`: المستخدم صاحب الجلسة، وهو فريد في هذا الجدول.
+- `session_token_hash`: Hash للـAccess Token، وهو فريد؛ لا يُخزن الـToken الخام في هذا العمود.
+- `expires_at`: وقت انتهاء الجلسة.
+- `created_at`: وقت الإنشاء.
+- `last_activity_at`: آخر نشاط مسجل، وافتراضيه وقت الإنشاء.
+
+قيد `sessions_expiry_after_creation` يضمن أن `expires_at` بعد `created_at`. وUnique Constraint على `user_id` يسمح بصف جلسة واحد فقط لكل مستخدم. تسجيل دخول جديد يستبدل جلسة المستخدم السابقة وفق منطق الـBackend. عند حذف المستخدم، يحذف الـFK صف الجلسة المرتبط به (`ON DELETE CASCADE`).
+
+في التطبيق الحالي، قيمة `session_id` هي نفسها UUID الموجود في JWT claim باسم `sid`، ويُخزن SHA-256 hash للـJWT الكامل في `session_token_hash`. الـBackend يتحقق من تطابق الجلسة والـToken والـUser وحالة المستخدم ووقت الانتهاء عند الطلبات المحمية. تحديث `last_activity_at` تلقائيًا مع كل طلب غير منفذ حاليًا.
 
 ---
 
 ## 4. Main Relationships
 
-| Parent Table | Child Table | Relationship |
+| العلاقة | Cardinality | التفسير |
 |---|---|---|
-| USERS | EMPLOYEES | One-to-One |
-| USERS | CUSTOMERS | One-to-One |
-| USERS | AUDIT_LOGS | One-to-Many |
-| USERS | FAILED_ATTEMPTS | One-to-Many |
-| USERS | SESSIONS | One-to-One |
-| CUSTOMERS | BANK_ACCOUNTS | One-to-Many |
-| EMPLOYEES | BANK_ACCOUNTS | One-to-Many |
-| ACCOUNT_TYPES | BANK_ACCOUNTS | One-to-Many |
-| TRANSACTION_TYPES | TRANSACTIONS | One-to-Many |
-| BANK_ACCOUNTS | TRANSACTIONS | One-to-Many |
-| USERS | TRANSACTIONS | One-to-Many |
-| EMPLOYEES | TRANSACTIONS | One-to-Many |
-| TRANSACTIONS | JOURNAL_ENTRIES | One-to-Zero-or-One |
-| JOURNAL_ENTRIES | JOURNAL_ENTRY_LINES | One-to-Many |
-| LEDGER_ACCOUNTS | JOURNAL_ENTRY_LINES | One-to-Many |
-| CUSTOMERS | BENEFICIARIES | One-to-Many |
-| BANK_ACCOUNTS | BENEFICIARIES | One-to-Many |
-| TRANSACTION_TYPES | FEES | One-to-One |
-| TRANSACTION_TYPES | TRANSACTION_LIMITS | One-to-Zero-or-One |
+| `USERS` → `CUSTOMERS` | 1 : 0..1 | سجل عميل فرعي واحد كحد أقصى لكل User؛ والـDeferred Triggers تفرض وجوده عندما يكون الدور `CUSTOMER` |
+| `USERS` → `EMPLOYEES` | 1 : 0..1 | سجل موظف فرعي واحد كحد أقصى لكل User؛ والـDeferred Triggers تفرض وجوده عندما يكون الدور `EMPLOYEE` أو `ADMIN` |
+| `USERS` → `SESSIONS` | 1 : 0..1 | `sessions.user_id` فريد |
+| `USERS` → `AUDIT_LOGS` | 1 : 0..N | سجل التدقيق يحتفظ به حتى لو حُذف المستخدم، ويصبح `user_id` فارغًا |
+| `USERS` → `FAILED_ATTEMPTS` | 1 : 0..N | محاولات متعددة، وقد يصبح `user_id` فارغًا عند حذف المستخدم |
+| `CUSTOMERS` → `BANK_ACCOUNTS` | 1 : 0..N | يمكن وجود حسابات مغلقة تاريخيًا، لكن حساب واحد غير مغلق كحد أقصى لكل عميل |
+| `EMPLOYEES` → `BANK_ACCOUNTS` | 1 : 0..N | عبر `opened_by_employee_id` |
+| `ACCOUNT_TYPES` → `BANK_ACCOUNTS` | 1 : 0..N | كل حساب بنكي يشير إلى نوع حساب واحد |
+| `TRANSACTION_TYPES` → `TRANSACTIONS` | 1 : 0..N | كل Transaction يشير إلى نوع واحد |
+| `BANK_ACCOUNTS` → `TRANSACTIONS` | 1 : 0..N | قد يظهر الحساب كمصدر أو كمستقبل عبر مفتاحين أجنبيين منفصلين |
+| `USERS` → `TRANSACTIONS` | 1 : 0..N | عبر `initiated_by_user_id` |
+| `EMPLOYEES` → `TRANSACTIONS` | 1 : 0..N | عبر `processed_by_employee_id` عند وجود موظف منفذ |
+| `TRANSACTIONS` → `JOURNAL_ENTRIES` | 1 : 0..1 | `journal_entries.transaction_id` فريد |
+| `JOURNAL_ENTRIES` → `JOURNAL_ENTRY_LINES` | 1 : 0..N | لا يوجد قيد يفرض وجود سطر واحد على الأقل |
+| `LEDGER_ACCOUNTS` → `JOURNAL_ENTRY_LINES` | 1 : 0..N | كل سطر يشير إلى حساب محاسبي واحد |
+| `CUSTOMERS` → `BENEFICIARIES` | 1 : 0..N | العميل يمكنه حفظ عدة مستفيدين |
+| `BANK_ACCOUNTS` → `BENEFICIARIES` | 1 : 0..N | الحساب البنكي يمكن حفظه بواسطة عملاء مختلفين، مع منع تكراره للعميل نفسه |
+| `TRANSACTION_TYPES` → `FEES` | 1 : 0..1 | صف رسوم واحد كحد أقصى لكل نوع |
+| `TRANSACTION_TYPES` → `TRANSACTION_LIMITS` | 1 : 0..1 | صف حد واحد كحد أقصى لكل نوع |
+| `TRANSACTIONS` → `TRANSACTIONS` | 1 : 0..1 | Self-reference عبر `reference_transaction_id` لعلاقة العكس |
 
-ملاحظة: جدول TRANSACTIONS يحتوي أيضًا على علاقة ذاتية Self-Referencing من خلال reference_transaction_id لربط عملية العكس بالعملية الأصلية.
+### Foreign Key deletion behavior
+
+ليست كل العلاقات تستخدم نفس سياسة الحذف:
+
+- أغلب العلاقات التاريخية تستخدم `ON DELETE RESTRICT` لمنع حذف سجل تعتمد عليه بيانات أخرى.
+- `AUDIT_LOGS.user_id` و`FAILED_ATTEMPTS.user_id` يستخدمان `ON DELETE SET NULL` للحفاظ على سجل النشاط/الفشل.
+- `SESSIONS.user_id` يستخدم `ON DELETE CASCADE` لأن الجلسة تابعة للمستخدم.
+
+لا ينبغي بناء وظائف حذف لمجرد أن بعض المفاتيح الأجنبية تسمح بسياسة حذف معينة؛ قواعد المشروع تمنع حذف السجلات المالية فعليًا، وتُدار حسابات العملاء والموظفون بالحالات بدلًا من حذف التاريخ.
 
 ---
 
 ## 5. Important Database Constraints
 
-تم استخدام القيود لضمان صحة البيانات على مستوى قاعدة البيانات، ومنها:
+### 5.1 Keys and uniqueness
 
-- PRIMARY KEY: لضمان تميّز كل سجل.
-- FOREIGN KEY: لضمان صحة العلاقات بين الجداول.
-- UNIQUE: لمنع تكرار القيم التي يجب أن تكون فريدة.
-- NOT NULL: لمنع غياب البيانات الإلزامية.
-- CHECK: للتحقق من صحة القيم، مثل منع الرصيد السالب.
-- ENUM: لتحديد القيم المسموح بها للحالات والأدوار.
-- Partial Unique Index: لتطبيق شروط uniqueness على مجموعة محددة من السجلات.
+من القيود والفهارس الفريدة المهمة:
 
-أمثلة:
-- لا يمكن أن يكون رصيد الحساب سالبًا.
-- لا يمكن أن يكون مبلغ العملية صفرًا أو سالبًا.
-- لا يمكن أن يكون المدين والدائن موجبين في سطر القيد نفسه.
-- لا يمكن تكرار رقم الحساب.
-- لا يمكن أن يمتلك العميل أكثر من حساب واحد غير مغلق.
-- لا يمكن إنشاء أكثر من عملية عكس للعملية الأصلية نفسها.
+- `USERS.email` و`USERS.phone` فريدان.
+- `CUSTOMERS.national_id` فريد.
+- `EMPLOYEES.employee_number` فريد.
+- `BANK_ACCOUNTS.account_number` فريد.
+- `(BENEFICIARIES.customer_id, beneficiary_account_id)` فريد.
+- `FEES.transaction_type_id` فريد.
+- `TRANSACTION_LIMITS.transaction_type_id` فريد.
+- `JOURNAL_ENTRIES.transaction_id` فريد.
+- `SESSIONS.user_id` و`SESSIONS.session_token_hash` فريدان.
+- `LEDGER_ACCOUNTS.account_code` و`TRANSACTION_TYPES.name` و`ACCOUNT_TYPES.name` فريدة.
+
+### 5.2 Partial Unique Indexes
+
+| الجدول | القاعدة |
+|---|---|
+| `BANK_ACCOUNTS` | عميل واحد لا يمتلك أكثر من حساب واحد حيث `status <> 'CLOSED'` |
+| `TRANSACTIONS` | لا يتكرر نفس `idempotency_key` للمستخدم نفسه عندما تكون قيمة المفتاح غير `NULL` |
+| `TRANSACTIONS` | لا يمكن ربط أكثر من Reversal واحد بالعملية الأصلية نفسها |
+
+### 5.3 Check Constraints
+
+أمثلة على القواعد التي تفرضها قاعدة البيانات مباشرةً:
+
+- رصيد الحساب البنكي غير سالب.
+- اتساق `BANK_ACCOUNTS.status` مع `closed_at`.
+- اتساق حالة مراجعة العميل مع `reviewed_by` و`reviewed_at`.
+- المبلغ المالي للعملية أكبر من صفر.
+- رسوم العملية غير سالبة.
+- الحساب المصدر والمستقبل مختلفان عندما يكون الاثنان موجودين.
+- وقت اكتمال العملية متسق مع حالة العملية.
+- كل سطر محاسبي يحتوي على Debit أو Credit موجب، وليس الاثنين، ولا يسمح بقيم سالبة.
+- الحد اليومي موجب، ورسوم العمليات غير سالبة.
+- وقت انتهاء الجلسة بعد وقت إنشائها.
+- سياق `FAILED_ATTEMPTS` متسق مع نوع المحاولة.
+
+القائمة الكاملة وأسماء القيود موجودة في `docs/DATABASE_SCHEMA.md`.
+
+### 5.4 Deferred Constraint Triggers
+
+توجد ثلاثة Deferred Constraint Triggers على `USERS` و`CUSTOMERS` و`EMPLOYEES`، وكلها تستدعي `check_user_subtype_consistency()`.
+
+لأنها `DEFERRABLE INITIALLY DEFERRED`، يتم فحص علاقة الدور بالجدول الفرعي عند نهاية الـTransaction. هذا يسمح بإنشاء User والصف الفرعي في خطوات منفصلة داخل Transaction واحدة، لكنه يمنع Commit لحالة غير متسقة.
+
+### 5.5 Function موجودة لكنها غير مفعلة تلقائيًا
+
+توجد في قاعدة البيانات Function باسم `validate_transaction_consistency()`، لكن **لا يوجد Trigger مربوط بها** حسب فحص الـSchema.
+
+منطقها يصف شكلًا مقصودًا لأنواع العمليات (مثل أن الإيداع لا يحتاج حساب مصدر، والتحويل يحتاج حسابين، والعكس يشير إلى عملية أصلية)، لكن لا يصح اعتبار هذه القواعد مفروضة تلقائيًا بواسطة PostgreSQL. يجب مراجعة منطق الـBackend عند تقييم صحة شكل Transaction.
 
 ---
 
-## 6. Business Rules vs Database Rules
+## 6. Database Rules vs Backend Rules
 
-ليست كل قواعد المشروع مناسبة للتنفيذ باستخدام Constraints.
+من الضروري التمييز بين ما تمنعه قاعدة البيانات بنفسها وما يتحقق منه التطبيق قبل الكتابة.
 
-### قواعد تتولاها قاعدة البيانات
+### 6.1 قواعد تفرضها قاعدة البيانات
 
-- صحة أنواع البيانات.
-- سلامة العلاقات.
-- منع القيم السالبة غير المسموح بها.
-- منع التكرار.
-- التأكد من أن كل سطر محاسبي يحتوي على Debit أو Credit فقط.
-- ضمان بعض قواعد uniqueness.
+- سلامة المفاتيح الأساسية والأجنبية.
+- منع تكرار الحقول والعلاقات المحددة بقيود `UNIQUE` والفهارس الفريدة.
+- أنواع البيانات و`NOT NULL` وENUM values.
+- منع الرصيد السالب، والمبلغ الصفري/السالب للعملية، والرسوم السالبة.
+- اتساق حالة الحساب مع `closed_at` وحالة مراجعة العميل مع حقول المراجعة.
+- فرض وجود subtype صحيح للمستخدم من خلال Deferred Triggers.
+- منع أكثر من حساب غير مغلق للعميل نفسه.
+- منع تكرار Idempotency Key للمستخدم نفسه عندما تكون قيمته غير `NULL`.
+- منع أكثر من Reversal واحدة للعملية الأصلية نفسها.
+- فرض أن كل Journal Line يحتوي على طرف موجب واحد بالضبط.
 
-### قواعد يتولاها Backend
+### 6.2 قواعد يفرضها الـBackend
 
-- التأكد من أن العميل تمت الموافقة عليه.
-- التأكد من أن الحساب ACTIVE قبل تنفيذ العملية.
-- التأكد من توفر الرصيد الكافي.
-- حساب الرسوم.
-- تطبيق الحد اليومي للتحويل.
-- التأكد من توازن القيود المحاسبية.
-- منع تنفيذ عملية مالية أكثر من مرة.
-- تنفيذ عملية العكس.
-- التأكد من إمكانية إغلاق الحساب.
+- التحقق من JWT والجلسة وحالة المستخدم والدور.
+- التحقق من أن العميل `APPROVED` وأن المستخدم `ACTIVE` حيث تتطلب العملية ذلك.
+- التحقق من أن الحساب البنكي `ACTIVE` قبل العملية.
+- التحقق من ملكية العميل للحساب عند القراءة أو التحويل.
+- التحقق من كفاية الرصيد والحد اليومي.
+- قراءة الرسوم والحدود وتطبيقها أثناء Transaction المالية.
+- حساب الأموال بدقة باستخدام وحدات نقدية صحيحة (minor units / `bigint` في JavaScript)، وعدم الاعتماد على floating-point.
+- تنفيذ تحديث الرصيد والـTransaction والقيد المحاسبي وسجل التدقيق بصورة ذرية.
+- التأكد من توازن إجمالي Debit وCredit؛ قاعدة البيانات لا تفرض هذا الإجمالي.
+- التأكد من وجود Journal Entry وخطوطه المطلوبة للعملية المكتملة؛ قاعدة البيانات تسمح بوجود صفر Journal Lines، كما أن علاقة Transaction بالـJournal Entry اختيارية من ناحية الـFK.
+- تطبيق شكل العملية التجاري (أي الحسابات تكون مصدرًا/وجهة حسب نوع العملية)؛ الـFunction المقصودة في قاعدة البيانات غير مربوطة بـTrigger.
+- تنفيذ قواعد العكس والتحقق من أهليته ورد الرسوم ومنع التكرار.
+- التحقق من شروط إغلاق الحساب، مثل الرصيد صفر وعدم وجود عمليات `PENDING` مرتبطة به. الـDB تفرض اتساق `closed_at` مع الحالة فقط، وليس جميع شروط الإغلاق.
 
-تم تجنب إضافة Functions وTriggers غير الضرورية، والاعتماد على Backend مع Database Transactions وRow Locks عند الحاجة.
+### 6.3 Transactions وRow Locks
+
+تستخدم العمليات المالية Database Transactions حتى لا تنفصل تحديثات الرصيد عن سجلات العملية والقيد المحاسبي. ويستخدم الـBackend أقفال الصفوف `FOR UPDATE` عند الحاجة لمنع عمليتين متزامنتين من تجاوز بعض قواعد الرصيد أو حالة الحساب.
+
+وجود أعمدة وقيود في قاعدة البيانات لا يغني عن إدارة التزامن في الـBackend، والعكس صحيح: يجب عدم افتراض أن فحصًا في التطبيق وحده يكفي إذا كانت هناك عمليات متزامنة على الصفوف نفسها.
 
 ---
 
-## 7. Accounting Overview
+## 7. Accounting Overview — Double-Entry Bookkeeping
 
-يعتمد النظام على Double-Entry Bookkeeping.
+### الفكرة الأساسية
 
-أي عملية مالية يجب أن يكون لها طرف مدين وطرف دائن، ويجب أن يتساوى مجموعهما.
+كل حركة مالية يجب أن تُسجل كقيد متوازن:
+
+\[\text{Total Debits} = \text{Total Credits}\]
+
+- `LEDGER_ACCOUNTS` يحتوي على الحسابات المحاسبية العامة.
+- `JOURNAL_ENTRIES` هو رأس القيد المرتبط بالعملية.
+- `JOURNAL_ENTRY_LINES` يحتوي على تفاصيل المدين والدائن.
+- `BANK_ACCOUNTS.balance` هو الرصيد المعروض لحساب العميل، وليس بديلًا عن دفتر القيود المحاسبية.
 
 ### مثال: إيداع 1,000 EGP
 
-| Account | Debit | Credit |
+| Ledger Account | Debit | Credit |
 |---|---:|---:|
-| Bank Cash | 1,000 | 0 |
-| Customer Deposits | 0 | 1,000 |
+| Bank Cash | 1,000.00 | 0.00 |
+| Customer Deposits | 0.00 | 1,000.00 |
+| **Total** | **1,000.00** | **1,000.00** |
 
 ### مثال: سحب 100 EGP مع رسوم 10 EGP
 
-| Account | Debit | Credit |
+| Ledger Account | Debit | Credit |
 |---|---:|---:|
-| Customer Deposits | 110 | 0 |
-| Bank Cash | 0 | 100 |
-| Withdrawal Fee Revenue | 0 | 10 |
+| Customer Deposits | 110.00 | 0.00 |
+| Bank Cash | 0.00 | 100.00 |
+| Withdrawal Fee Revenue | 0.00 | 10.00 |
+| **Total** | **110.00** | **110.00** |
 
 ### مثال: تحويل 500 EGP مع رسوم 10 EGP
 
-| Account | Debit | Credit |
+| Ledger Account | Debit | Credit |
 |---|---:|---:|
-| Customer Deposits - Sender | 510 | 0 |
-| Customer Deposits - Receiver | 0 | 500 |
-| Transfer Fee Revenue | 0 | 10 |
+| Customer Deposits — Sender | 510.00 | 0.00 |
+| Customer Deposits — Receiver | 0.00 | 500.00 |
+| Transfer Fee Revenue | 0.00 | 10.00 |
+| **Total** | **510.00** | **510.00** |
 
-مجموع المدين = مجموع الدائن في كل مثال.
+هذه أمثلة توضيحية متوافقة مع الحسابات المحاسبية والرسوم المرجعية الموثقة. الـBackend هو المسؤول عن التحقق من توازن القيد عند حفظه.
+
+### Account Balance and Journal
+
+- الرصيد في `BANK_ACCOUNTS.balance` يُحدّث ضمن العملية المالية نفسها.
+- أرصدة وقيود `JOURNAL_ENTRY_LINES` تُستخدم كسجل محاسبي لتفسير الحركة، وتُستخدم في استخراج كشف الحساب.
+- يجب أن تتسق تحديثات الرصيد مع القيود المحاسبية؛ لا يوجد Trigger في قاعدة البيانات يحسب `BANK_ACCOUNTS.balance` تلقائيًا من Journal Lines.
 
 ---
 
 ## 8. Important Design Decisions
 
-1. استخدام PostgreSQL كنظام إدارة قواعد البيانات.
-2. استخدام BIGINT Identity للمفاتيح الأساسية.
-3. استخدام TIMESTAMPTZ للتواريخ والأوقات.
-4. استخدام NUMERIC(15,2) للمبالغ المالية بدلًا من FLOAT.
-5. استخدام ENUM للحالات والأدوار الثابتة.
-6. عدم حذف السجلات المالية فعليًا.
-7. استخدام Ledger منفصل عن أرصدة الحسابات البنكية.
-8. استخدام Journal Entries وJournal Entry Lines لتسجيل القيود المحاسبية.
-9. استخدام Idempotency Key لتقليل احتمالية تكرار العمليات.
-10. الاعتماد على Backend لتنفيذ قواعد العمل المعقدة.
+1. PostgreSQL هو نظام إدارة قاعدة البيانات.
+2. استخدام `BIGINT` لمعرفات أغلب السجلات، و`UUID` لمعرف الجلسة.
+3. استخدام `TIMESTAMPTZ` للتوقيتات و`DATE` للتواريخ فقط.
+4. استخدام `NUMERIC(15,2)` للأموال، مع تجنب JavaScript floating-point في الحسابات.
+5. استخدام ENUM للحالات والأدوار والتصنيفات الثابتة، وجداول مرجعية لأنواع الحسابات والعمليات.
+6. فصل هوية المستخدم عن بيانات العميل والموظف باستخدام `USERS` وSubtype Tables.
+7. فصل حساب العميل البنكي (`BANK_ACCOUNTS`) عن الحساب المحاسبي (`LEDGER_ACCOUNTS`).
+8. استخدام `JOURNAL_ENTRIES` و`JOURNAL_ENTRY_LINES` لتسجيل القيود المحاسبية.
+9. الاحتفاظ بسجلات العمليات المالية وعدم حذفها فعليًا.
+10. استخدام `Idempotency-Key` لمنع تكرار تنفيذ طلب مالي مدعوم.
+11. الاعتماد على الـBackend في قواعد العمل التي لا تفرضها قيود قاعدة البيانات.
+12. الـSchema الحالية مجمدة؛ لا تُنفذ تعديلات DDL أو Migrations دون موافقة صريحة.
 
 ---
 
-## 9. Database Testing
+## 9. Reference Data Snapshot
 
-تم تنفيذ اختبارات قاعدة البيانات باستخدام SQL للتحقق من:
+القيم التالية هي القيم المرجعية الموثقة في فحص قاعدة البيانات بتاريخ 2026-12-13، وقد تتغير فقط بتغيير بيانات الإعدادات في قاعدة البيانات. لم يُجرَ فحص مباشر جديد للـLive Database عند تحديث هذا المستند.
 
-- وجود الجداول والبيانات الأساسية.
-- صحة القيود الأساسية.
-- رفض الرصيد السالب.
-- رفض أرقام الحسابات المكررة.
-- رفض العمليات ذات المبالغ غير الصحيحة.
-- صحة العلاقات بين الجداول.
-- منع تكرار المستفيدين والقيود المحاسبية.
-- صحة بعض قيود الجلسات ومحاولات الفشل.
+### Account Types
 
-**نتيجة التنفيذ:** ALL DATABASE TESTS PASSED.
+| ID | Name | Description |
+|---:|---|---|
+| 1 | `SAVINGS` | Savings bank account |
+| 2 | `CURRENT` | Current bank account |
+
+### Transaction Types
+
+| ID | Name | Description |
+|---:|---|---|
+| 1 | `DEPOSIT` | Cash deposit into a bank account |
+| 2 | `WITHDRAWAL` | Cash withdrawal from a bank account |
+| 3 | `TRANSFER` | Internal transfer between bank accounts |
+| 4 | `REVERSAL` | Reversal of a previously completed transaction |
+
+### Fees
+
+| Transaction Type | Fee (EGP) |
+|---|---:|
+| `DEPOSIT` | 0.00 |
+| `WITHDRAWAL` | 10.00 |
+| `TRANSFER` | 10.00 |
+| `REVERSAL` | 0.00 |
+
+### Transaction Limits
+
+| Transaction Type | Daily Limit (EGP) |
+|---|---:|
+| `TRANSFER` | 50,000.00 |
+
+### Ledger Accounts
+
+| ID | Code | Name | Category | Parent | Active |
+|---:|---|---|---|---|---|
+| 1 | `1000` | Bank Cash | `ASSET` | `NULL` | true |
+| 2 | `2000` | Customer Deposits | `LIABILITY` | `NULL` | true |
+| 3 | `4000` | Transfer Fee Revenue | `REVENUE` | `NULL` | true |
+| 4 | `4100` | Withdrawal Fee Revenue | `REVENUE` | `NULL` | true |
 
 ---
 
-## 10. Conclusion
+## 10. Database Verification and Testing Notes
 
-تم تصميم قاعدة البيانات لتوفير أساس منظم لنظام بنكي مصغر، مع الفصل بين بيانات المستخدمين والحسابات والعمليات المالية والقيود المحاسبية.
+- تم توثيق البنية الفعلية في `docs/DATABASE_SCHEMA.md` بعد فحص Read-only للـLive PostgreSQL بتاريخ 2026-12-13 (PostgreSQL 18.4، قاعدة `mini_bank_system`، schema `public`).
+- الفحص وثّق 16 جدولًا، ولم يجد Views أو Materialized Views.
+- لا توجد في المستودع ملفات migrations أو DDL أو seed scripts لإعادة إنشاء قاعدة البيانات.
+- سبق تشغيل اختبارات SQL يدوية لقاعدة البيانات وكانت النتيجة المبلغ عنها `NOTICE: ALL DATABASE TESTS PASSED`. لا توجد حاليًا حزمة SQL tests قابلة لإعادة التشغيل داخل المستودع، لذلك لا ينبغي اعتبار العبارة نتيجة اختبار أُعيد تشغيله أثناء مراجعة هذا الملف.
+- بعض اختبارات التكامل الخاصة بالـBackend تُنفذ على نسخة PostgreSQL تجريبية منفصلة؛ لا تستخدم قاعدة `mini_bank_system` الحية كقاعدة اختبار. تفاصيل كل تحقق ونتيجته موجودة في `docs/DEVELOPMENT_STATUS.md`.
+- أثناء مراجعة هذا المستند لم يتم تنفيذ DDL أو تعديل Schema أو بيانات قاعدة البيانات، ولم يتم تشغيل اختبارات قاعدة البيانات.
 
-كما تم توزيع المسؤوليات بين PostgreSQL وBackend، بحيث تتولى قاعدة البيانات ضمان سلامة البيانات، بينما يتولى Backend تنفيذ قواعد العمل والعمليات المالية بشكل آمن ومتناسق.
+---
+
+## 11. Conclusion
+
+تصميم قاعدة البيانات يفصل بين الهوية والبيانات الشخصية والموظفين والحسابات البنكية والعمليات المالية والقيود المحاسبية. وتوفر PostgreSQL طبقة مهمة من سلامة البيانات من خلال المفاتيح والقيود والفهارس الفريدة والـDeferred Triggers.
+
+لكن سلامة النظام البنكي لا تعتمد على قاعدة البيانات وحدها. فالـBackend مسؤول عن قواعد العمل، والتحقق من صلاحية العملية، وإدارة التزامن، وتحديث الرصيد والقيود المحاسبية بصورة ذرية، والتأكد من توازن Journal Entries. لذلك يجب دائمًا قراءة هذا المستند مع `DATABASE_SCHEMA.md` و`BUSINESS_RULES.md`، وعدم الخلط بين ما تفرضه قاعدة البيانات فعليًا وما ينفذه التطبيق.

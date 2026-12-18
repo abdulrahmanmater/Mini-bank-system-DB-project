@@ -1,184 +1,243 @@
 # API Endpoints — Mini Banking System
 
-## 1. Purpose
+## 1. Purpose and documentation rules
 
-This document defines the practical REST API endpoint inventory for the Mini Banking System. It is **documentation only**.
+This file documents the 32 HTTP endpoints currently mounted by the Express application, plus separately labelled proposals and superseded paths. It is an endpoint reference, not a promise that every proposed feature has been implemented.
 
-- It distinguishes **Implemented** endpoints from **Planned/Proposed** endpoints.
-- It is constrained by the live PostgreSQL schema (`docs/DATABASE_SCHEMA.md`), business rules (`docs/BUSINESS_RULES.md`), and approved decisions (`docs/DECISIONS.md`).
-- No endpoint here implies implementation unless the current source code proves it.
+The implementation status below is based on the mounted routes and their validators/controllers/services:
 
-## 2. Current Implementation Snapshot (verified from source)
+- **Implemented (source-verified):** the route is mounted and an implementation exists in the current source.
+- **Planned / not implemented:** the endpoint is a possible future feature, but there is no mounted implementation.
+- **Superseded:** an older proposal was replaced by a different implemented route.
+- **Rejected:** explicitly excluded by the project's decisions.
 
-| Method | Path                                   | Status      | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| ------ | -------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| GET    | `/api/health`                          | Implemented | Returns `{ "success": true, "message": "OK" }` (existing health shape; not the feature success envelope).                                                                                                                                                                                                                                                                                                                                               |
-| POST   | `/api/auth/register/customer`          | Implemented | Public customer registration; creates user+customer atomically; returns `201` with `{ "status": "success", "data": { "user": ... } }`; no session/JWT created.                                                                                                                                                                                                                                                                                          |
-| POST   | `/api/auth/login`                      | Implemented | Authenticates email/password; rejects suspended users; atomically creates/replaces the user's single `sessions` row; issues JWT (`id` string, `role`, `sid`); stores SHA-256 token hash; returns `200` with access token and safe user.                                                                                                                                                                                                                 |
-| GET    | `/api/auth/me`                         | Implemented | Protected by `auth` middleware; returns safe profile (`user_id`, `full_name`, `email`, `role`, `status`, customer-only `approval_status`); does not expose hashes or session IDs.                                                                                                                                                                                                                                                                       |
-| POST   | `/api/auth/logout`                     | Implemented | Does not use `auth` middleware; independently verifies JWT; deletes matching unexpired session when present; returns `200` idempotently when a valid JWT has no corresponding DB session; returns `401` for invalid/expired JWT or mismatched/expired existing session.                                                                                                                                                                                 |
-| GET    | `/api/customers`                       | Implemented | Protected by `auth` + `authorize(EMPLOYEE, ADMIN)`; paginated customer list with optional `approval_status`/`sort`/`order` query validation; returns `{ status:"success", data:{ items, pagination } }`; no writes.                                                                                                                                                                                                                                     |
-| GET    | `/api/customers/:customer_id`          | Implemented | Protected by `auth` + `authorize(EMPLOYEE, ADMIN)`; validates positive BIGINT string ID; returns safe customer profile/approval fields; nonexistent customer returns `404 NotFoundError`; no writes.                                                                                                                                                                                                                                                    |
-| PATCH  | `/api/customers/:customer_id/approval` | Implemented | Protected by `auth` + `authorize(EMPLOYEE)` (`ADMIN`/`CUSTOMER` forbidden); strict body accepts only `approval_status` `APPROVED`/`REJECTED`; only `PENDING` customers update; resolves reviewer via `employees.user_id`; inserts `audit_logs` row (`CUSTOMER_APPROVED`/`CUSTOMER_REJECTED`) in the same transaction; non-PENDING existing customer returns `409 ConflictError`; no row update/404/409 leaves no audit record.                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| PATCH  | `/api/customers/:customer_id/status`   | Implemented | Protected by `auth` + `authorize(EMPLOYEE)` only (`ADMIN`/`CUSTOMER` forbidden); strict body accepts `status` (`SUSPENDED`/`ACTIVE`) with `reason` required only for `SUSPENDED` (trimmed, 1–255 chars); locks `users` row (`FOR UPDATE`) and `customers` row (`FOR UPDATE`) in ascending `user_id` order; same-status transitions return `409`; suspension sets `users.status = 'SUSPENDED'`, deletes the customer's `sessions` row atomically, and writes `audit_logs` (`CUSTOMER_SUSPENDED`, `entity_type = 'CUSTOMERS'`); reactivation sets `users.status = 'ACTIVE'` and writes `audit_logs` (`CUSTOMER_REACTIVATED`, `entity_type = 'CUSTOMERS'`); no session created on reactivation; `customers.approval_status` unchanged; bank account status and balances untouched; runtime-verified against a disposable PostgreSQL copy (14/14 integration tests pass); the live project database was not modified. |
-| POST   | `/api/accounts`                        | Implemented | Protected by `auth` + `authorize(EMPLOYEE)` (`ADMIN`/`CUSTOMER` forbidden); strict body (`customer_id`, `account_type_id`); locks customer row (`FOR UPDATE`), requires `APPROVED` + `ACTIVE` user + single non-closed account rule, generates 16-digit `crypto` `account_number`, resolves employee via `employees.user_id`, inserts `bank_accounts` + `audit_logs` (`ACCOUNT_OPENED`) in one transaction.                                             |
-| GET    | `/api/accounts`                        | Implemented | Protected by `auth` + `authorize(CUSTOMER, EMPLOYEE, ADMIN)`; `CUSTOMER` sees only own accounts (including `CLOSED`; querying another `customer_id` returns `403`); `EMPLOYEE`/`ADMIN` see all accounts with optional `customer_id`/`status`/`page`/`page_size`/`sort`/`order`.                                                                                                                                                                         |
-| GET    | `/api/accounts/:account_id`            | Implemented | Protected by `auth` + `authorize(CUSTOMER, EMPLOYEE, ADMIN)`; `CUSTOMER` can view only own accounts (`403` otherwise); `EMPLOYEE`/`ADMIN` can view any existing account; missing account returns `404`.                                                                                                                                                                                                                                                 |
-| PATCH  | `/api/accounts/:account_id/status`     | Implemented | Protected by `auth` + `authorize(EMPLOYEE)` (`ADMIN`/`CUSTOMER` forbidden); strict body accepts `status` (`ACTIVE`/`FROZEN`/`CLOSED`); locks `bank_accounts` row (`FOR UPDATE`), enforces `ACTIVE`↔`FROZEN` and `ACTIVE`/`FROZEN`→`CLOSED` (`409` on `CLOSED`→any or same-status), requires `balance = 0` and no `PENDING` transactions to close, inserts `audit_logs` (`ACCOUNT_FROZEN`/`ACCOUNT_ACTIVATED`/`ACCOUNT_CLOSED`) in the same transaction. |
-| GET    | `/api/transactions`                    | Implemented | Protected by `auth` + `authorize(CUSTOMER, EMPLOYEE, ADMIN)`; `CUSTOMER` forced server-side to transactions whose source or destination account they own (applied in SQL to identical count/page queries; another customer's `account_id` filter yields an empty list); `EMPLOYEE`/`ADMIN` see all. Filters: `account_id`, `transaction_type`, `status`, inclusive `from`/`to` ISO 8601 datetimes, `page`/`page_size`/`sort=created_at`/`order`; deterministic `created_at`,`transaction_id` ordering. No writes. Implemented in code and runtime-verified against a disposable PostgreSQL copy on 2026-12-15, including the empty result for another customer's `account_id` filter (D1); the live project database was not modified. |
-| GET    | `/api/transactions/:transaction_id`    | Implemented | Protected by `auth` + `authorize(CUSTOMER, EMPLOYEE, ADMIN)`; validates positive BIGINT string ID; `CUSTOMER` ownership predicate is in the SQL `WHERE` clause and inaccessible transactions return `404` (indistinguishable from nonexistent); `initiated_by_user_id`/`processed_by_employee_id` returned only to `EMPLOYEE`/`ADMIN`; never exposes `idempotency_key`, `amount_mode`/`requested_amount`, audit, journal, or account-number data. Implemented in code and runtime-verified against a disposable PostgreSQL copy on 2026-12-15; the live project database was not modified. |
-| GET    | `/api/accounts/:account_id/statement`  | Implemented | Protected by `auth` + `authorize(CUSTOMER, EMPLOYEE, ADMIN)`; `CUSTOMER` sees only own accounts (`403` otherwise); `EMPLOYEE`/`ADMIN` any existing account (`404` missing). Journal-based statement with inclusive `from`/`to` datetimes, optional `transaction_type`/`status` filters, pagination, opening/closing balances, running-balance items, per-type summary. Actor IDs staff-only. Runtime-verified against a disposable PostgreSQL copy; the live project database was not modified. |
-| POST   | `/api/transactions/:transaction_id/reversal` | Implemented | Protected by `auth` + `authorize(EMPLOYEE)` (`ADMIN`/`CUSTOMER` forbidden); strict body `{reason}` (trimmed, 1–255 chars); required UUID `Idempotency-Key` (identical replay `200`, different request `409`); full reversal only of `COMPLETED` DEPOSIT/WITHDRAWAL/TRANSFER, at most once, never of a `REVERSAL`; locks original transaction (`FOR UPDATE`), owner users (`FOR SHARE` ascending), and affected accounts (`FOR UPDATE` ascending); requires accounts `ACTIVE`, owners `ACTIVE`+`APPROVED`, sufficient debit-side balance; creates `REVERSAL` transaction + mirrored balanced journal (original fee refunded, zero-fee lines omitted) + conditional original flip to `REVERSED` + `TRANSACTION_REVERSED` audit atomically. Implemented in code; not runtime-verified against live PostgreSQL. |
-| POST   | `/api/beneficiaries`                     | Implemented | Protected by `auth` + `authorize(CUSTOMER)` (`EMPLOYEE`/`ADMIN` forbidden); strict body (`beneficiary_account_id` positive BIGINT string, optional `nickname` max 50); target account must exist and be `ACTIVE`, must not belong to caller (`409`), and must not already be saved (`409` via `beneficiaries_unique_per_customer`); returns `201` with full beneficiary details including `beneficiary_account_number`, `beneficiary_customer_id`, `beneficiary_customer_name`; no financial transaction or audit row. Source-verified only. |
-| GET    | `/api/beneficiaries`                     | Implemented | Protected by `auth` + `authorize(CUSTOMER)` (`EMPLOYEE`/`ADMIN` forbidden); returns only the caller's own beneficiaries; optional `page`/`page_size`/`sort=created_at`/`order` validation; list items include `beneficiary_account_number` but omit beneficiary customer name/id; returns `{ status:"success", data:{ items, pagination } }`; no writes. Source-verified only. |
-| GET    | `/api/beneficiaries/:beneficiary_id`     | Implemented | Protected by `auth` + `authorize(CUSTOMER)` (`EMPLOYEE`/`ADMIN` forbidden); owner-only (`403` for another customer's beneficiary; `404` when missing); returns full details including `beneficiary_customer_id`/`beneficiary_customer_name`; no writes. Source-verified only. |
-| PATCH  | `/api/beneficiaries/:beneficiary_id`     | Implemented | Protected by `auth` + `authorize(CUSTOMER)` (`EMPLOYEE`/`ADMIN` forbidden); owner-only; strict body accepts only `nickname` (string max 50 or `null`) and requires at least one field; updates `nickname` only; returns full beneficiary; never executes a financial transaction. Source-verified only. |
-| DELETE | `/api/beneficiaries/:beneficiary_id`     | Implemented | Protected by `auth` + `authorize(CUSTOMER)` (`EMPLOYEE`/`ADMIN` forbidden); owner-only; deletes the beneficiary row; returns `200` `{ status:"success", data:{ message:"Beneficiary deleted successfully" } }`; `403` other customer/`404` missing; no financial transaction. Source-verified only. |
-| POST   | `/api/employees`                         | Implemented | Protected by `auth` + `authorize(ADMIN)`; strict body (`full_name`, `email`, `password`, `phone`, `role` `EMPLOYEE`/`ADMIN`, `employee_number`, `job_title`, `hire_date`); bcrypt-hashed password (min 8 chars, ≤72 UTF-8 bytes); atomically creates `users` (status forced `ACTIVE`) + `employees` rows and `EMPLOYEE_CREATED` audit (`EMPLOYEES`) in one transaction; no session created; duplicate email/phone/employee_number returns `409`; no partial rows on failure. Runtime-verified against a disposable PostgreSQL copy on 2026-12-15 (54/54 checks); live database not modified. |
-| GET    | `/api/employees`                         | Implemented | Protected by `auth` + `authorize(ADMIN)`; paginated list with `role`/`status`/`page`/`page_size`/`sort=created_at`/`order` validation; deterministic `users.created_at`,`user_id` ordering; returns `{ status:"success", data:{ items, pagination } }`; never exposes `password_hash`; no writes. Runtime-verified on the disposable copy (see above). |
-| GET    | `/api/employees/:employee_id`            | Implemented | Protected by `auth` + `authorize(EMPLOYEE, ADMIN)`; `ADMIN` any employee, `EMPLOYEE` self only (`403` otherwise); `CUSTOMER` forbidden; customer/nonexistent ID returns `404 Employee not found`; no writes. Runtime-verified on the disposable copy. |
-| PATCH  | `/api/employees/:employee_id`            | Implemented | Protected by `auth` + `authorize(EMPLOYEE, ADMIN)`; strict body, at least one field; self may update only `full_name`/`phone` (`job_title`/`hire_date` self-update `403`); `ADMIN` may also update `job_title`/`hire_date`; `role`/`status`/`password`/`password_hash`/`user_id`/`email`/`employee_number`/unknown fields rejected (`400`); `users.updated_at` set on users-field changes; atomic `EMPLOYEE_UPDATED` audit; duplicate phone `409`. Runtime-verified on the disposable copy. |
-| PATCH  | `/api/employees/:employee_id/status`     | Implemented | Protected by `auth` + `authorize(ADMIN)`; strict body `{status: ACTIVE|SUSPENDED}`; self-suspension and same-status transitions `409`; last ACTIVE `ADMIN` protected by locking ACTIVE ADMIN rows `FOR UPDATE` (ascending `user_id`) in-transaction; suspension deletes the target `sessions` row atomically (old token dead, login `403` while suspended); reactivation creates no session (fresh login required); atomic `EMPLOYEE_SUSPENDED`/`EMPLOYEE_REACTIVATED` audit (`EMPLOYEES`). Runtime-verified on the disposable copy, including concurrent mutual-suspension race. |
+Source verification does not, by itself, mean that an endpoint was executed successfully against PostgreSQL. Runtime verification history belongs in `docs/DEVELOPMENT_STATUS.md`; the presence of a test file is not evidence of a passing run.
 
-**Implemented authentication middleware:** `src/middlewares/auth.middleware.ts` validates the Bearer JWT and its matching DB session (session ID/user ID, SHA-256 token hash, expiry, user status, and role); suspended users return `403`; auth/session failures return `401`.
+## 2. API-wide conventions
 
-**Implemented customer, bank account, beneficiary, and employee authorization:** `GET /api/customers` and `GET /api/customers/:customer_id` require `EMPLOYEE` or `ADMIN`; `PATCH /api/customers/:customer_id/approval` requires `EMPLOYEE` only. `POST /api/accounts` and `PATCH /api/accounts/:account_id/status` require `EMPLOYEE` only (`ADMIN`/`CUSTOMER` forbidden); `GET /api/accounts` and `GET /api/accounts/:account_id` allow `CUSTOMER` (own accounts only), `EMPLOYEE`, and `ADMIN`. All `/api/beneficiaries` endpoints require `CUSTOMER` only (`EMPLOYEE`/`ADMIN` forbidden), with owner-only get/update/delete. `POST /api/employees` and `GET /api/employees` require `ADMIN`; `GET/PATCH /api/employees/:employee_id` allow `ADMIN` or the employee themselves (self-update limited to `full_name`/`phone`); `PATCH /api/employees/:employee_id/status` requires `ADMIN` only. The authenticated user's verified role from `auth` is used; client role/audit metadata is never trusted. Reversals require `EMPLOYEE` only (`ADMIN`/`CUSTOMER` forbidden).
+### Base path and payloads
 
-**Implemented audit logging scope:** successful customer approval/rejection (`CUSTOMER_APPROVED`/`CUSTOMER_REJECTED`, `entity_type = CUSTOMERS`), customer suspension/reactivation (`CUSTOMER_SUSPENDED`/`CUSTOMER_REACTIVATED`, `entity_type = CUSTOMERS`), bank account opening (`ACCOUNT_OPENED`, `entity_type = BANK_ACCOUNTS`), bank account status changes (`ACCOUNT_FROZEN`/`ACCOUNT_ACTIVATED`/`ACCOUNT_CLOSED`, `entity_type = BANK_ACCOUNTS`), completed deposits/withdrawals/transfers (`DEPOSIT_COMPLETED`/`WITHDRAWAL_COMPLETED`/`TRANSFER_COMPLETED`, `entity_type = TRANSACTIONS`), completed reversals (`TRANSACTION_REVERSED`, `entity_type = TRANSACTIONS`), and employee creation/updates/suspension/reactivation (`EMPLOYEE_CREATED`/`EMPLOYEE_UPDATED`/`EMPLOYEE_SUSPENDED`/`EMPLOYEE_REACTIVATED`, `entity_type = EMPLOYEES`) write `audit_logs` inside the same DB transaction as their primary write. Failed `404`/`409` paths write no audit record. Beneficiary operations and other operations do not write audit logs yet. A read-only paginated audit-log explorer (`GET /api/audit-logs`, ADMIN only) is implemented (C-28; previously A-08).
+- Base path: `/api`.
+- Request and response bodies use JSON.
+- Request and response field names use `snake_case`.
+- BIGINT identifiers are represented as decimal strings, not JavaScript numbers.
+- Monetary values are represented as decimal strings, for example `"125.50"`. Do not convert money to JavaScript floating-point values for arithmetic.
+- Date-only fields use `YYYY-MM-DD`; date-time filters must include a timezone offset and use ISO 8601 format.
+- Zod validation is applied to the route parameters, query strings, and/or request bodies where a route declares a validator.
 
-**Not implemented (source-verified):** fees/limits administration/read endpoints, audit-log/failed-attempt read endpoints, failed-attempt logging, reports, journal-entry endpoints. Auth, customer, bank account, deposit/withdrawal/transfer, transaction history/details, beneficiary, and employee management endpoints exist under `src/routes`; remaining feature route files are placeholders. Transaction history (`GET /api/transactions`, C-15) and details (`GET /api/transactions/:transaction_id`, C-16) are implemented in code and runtime-verified against a disposable PostgreSQL copy on 2026-12-15 (including the D1 empty-result behavior for another customer's `account_id` filter; the live project database was not modified) with role-scoped reads as described above; the account-scoped history endpoint A-02 is intentionally not implemented because the C-15 `account_id` filter covers it.
+### Authentication and sessions
 
-## 3. API Conventions (summary)
+Protected routes use:
 
-- Base URL: `/api`
-- JSON: `Content-Type: application/json; charset=utf-8`
-- JSON field naming: `snake_case` (project convention / PROPOSED where not yet implemented).
-- BIGINT IDs in JSON: strings (approved decision). This includes `users.user_id`, `customers.user_id` (same value; customers PK/FK), employee-referenced IDs, account IDs, transaction IDs, etc.
-- Money: decimal string in JSON (e.g. `"10.00"`) (**PROPOSED API convention**; DB uses `numeric(15,2)`). Do not use JS binary floats for money.
-- Date-only fields: `"YYYY-MM-DD"`. Timestamps: ISO 8601 UTC strings, e.g. `"2026-12-15T10:30:00.000Z"` (**PROPOSED** where not implemented).
-- Feature success envelope (approved target): `{ "status": "success", "data": ... }`.
-- Existing health exception: `GET /api/health` currently returns `{ "success": true, "message": "OK" }` (implemented).
-- Error envelope (current implementation): `{ "status": "fail"|"error", "message": "...", "errors"?: [...] }`.
-- Auth: `Authorization: Bearer <access_token>` (approved; implemented).
-- JWT/session (implemented; approved decisions): JWT claims are `id` (BIGINT-as-string), `role`, `sid`. The complete JWT is hashed with SHA-256; the hash is stored in `sessions.session_token_hash` (raw token not stored). Login creates or replaces the user's single DB session atomically. Protected requests validate the JWT and the matching DB session (`session_id`/`sid`, user ID, token hash, expiry, user status, and role). Logout verifies the JWT independently (does not use `auth` middleware), deletes the matching unexpired DB session when present, and returns `200` idempotently when a valid, unexpired JWT has no corresponding DB session; missing/invalid/expired JWT or mismatched/expired existing session returns `401`. No refresh token.
-- Suspended users cannot log in or use the API (approved; enforced by login and `auth` middleware). PENDING/REJECTED customers may log in to view registration status but cannot perform financial operations (approved; implemented financial operations require an approved customer/active account where applicable).
-- Pagination (implemented for customer listing, bank account listing, transaction listing, beneficiary listing, and employee listing; general convention PROPOSED where not yet implemented): `page` (1-based, default 1), `page_size` (default 20, max 100); response includes `pagination` (`page`, `page_size`, `total_items`, `total_pages`). Customer listing also supports optional `approval_status`, `sort=created_at`, and `order=asc|desc` (default `desc`); accounts use `sort=opened_at`; beneficiaries support `sort=created_at`; employees support `role`/`status` filters and `sort=created_at`.
-- Audit logging (implemented for customer approval/rejection, bank account opening/status updates, completed deposits/withdrawals/transfers/reversals, and employee creation/updates/suspension/reactivation): successful operations write an `audit_logs` row in the same DB transaction as the primary write; beneficiary and other operations are not audited yet; no public audit-log read/write endpoint is implemented.
-- Reports: `GET /api/reports/employee-activity` (C-29) is implemented as an ADMIN-only read-only report over `employees`, `users`, and `audit_logs`, with half-open `from`/`to` date filtering, optional `employee_id` filter, pagination, and deterministic sorting.
+```http
+Authorization: Bearer <access_token>
+```
 
-## 4. Endpoint Inventory
+The login endpoint issues a JWT containing the user ID (`id`), role (`role`), and session ID (`sid`). The complete token is SHA-256 hashed; the hash is stored in `sessions.session_token_hash`, not the raw JWT. Login creates or replaces the user's single database session.
 
-### 4.1 Core Endpoints (first complete version)
+The `auth` middleware verifies the JWT and its matching database session, including user/session identity, token hash, expiry, user status, and role. Suspended users cannot use protected routes.
 
-| #    | Method | URL                                    | Purpose                                                    | Category               | Auth | Role/Permission                                                                                                                          | Status      | Priority | Related tables                                                                                                                                                                               |
-| ---- | ------ | -------------------------------------- | ---------------------------------------------------------- | ---------------------- | ---- | ---------------------------------------------------------------------------------------------------------------------------------------- | ----------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| C-01 | GET    | `/api/health`                          | Liveness check                                             | System                 | No   | Public                                                                                                                                   | Implemented | P0       | None                                                                                                                                                                                         |
-| C-02 | POST   | `/api/auth/register/customer`          | Register a new customer (PENDING approval)                 | Authentication         | No   | Public                                                                                                                                   | Implemented | P0       | `users`, `customers`                                                                                                                                                                         |
-| C-03 | POST   | `/api/auth/login`                      | Authenticate user, create/replace DB session, issue JWT    | Authentication         | No   | Public endpoint; suspended users rejected; PENDING/REJECTED customers may log in for status view                                         | Implemented | P0       | `users`, `customers`, `sessions`                                                                                                                                                             |
-| C-04 | GET    | `/api/auth/me`                         | Get current authenticated user/profile                     | Authentication         | Yes  | Any authenticated non-suspended user (incl. PENDING/REJECTED customer for status view)                                                   | Implemented | P0       | `users`, `customers`, `sessions`                                                                                                                                                             |
-| C-05 | POST   | `/api/auth/logout`                     | Invalidate current session (idempotent logout)             | Authentication         | Yes  | Valid JWT required; if JWT is valid and unexpired but no corresponding DB session exists, return 200; expired/invalid/missing JWT => 401 | Implemented | P0       | `sessions`, `users`                                                                                                                                                                          |
-| C-06 | GET    | `/api/customers`                       | List customers for review/management                       | Customer Management    | Yes  | EMPLOYEE, ADMIN (implemented; CUSTOMER forbidden)                                                                                        | Implemented | P1       | `customers`, `users`                                                                                                                                                                         |
-| C-07 | GET    | `/api/customers/:customer_id`          | Get customer details                                       | Customer Management    | Yes  | EMPLOYEE, ADMIN (implemented; CUSTOMER forbidden)                                                                                        | Implemented | P1       | `customers`, `users`                                                                                                                                                                         |
-| C-08 | PATCH  | `/api/customers/:customer_id/approval` | Approve or reject a customer                               | Customer Management    | Yes  | EMPLOYEE only (implemented; ADMIN/CUSTOMER forbidden)                                                                                    | Implemented | P1       | `customers`, `users`, `employees`, `audit_logs`                                                                                                                                              |
-| C-08a | PATCH | `/api/customers/:customer_id/status` | Suspend or reactivate a customer user                      | Customer Management    | Yes  | EMPLOYEE only (implemented; ADMIN/CUSTOMER forbidden)                                                                                    | Implemented | P1       | `users`, `customers`, `sessions`, `audit_logs`                                                                                                                                               |
-| C-09 | POST   | `/api/accounts`                        | Open bank account for an approved customer                 | Bank Accounts          | Yes  | EMPLOYEE only (implemented; ADMIN/CUSTOMER forbidden)                                                                                    | Implemented | P1       | `bank_accounts`, `customers`, `account_types`, `employees`, `users`, `audit_logs`                                                                                                            |
-| C-10 | GET    | `/api/accounts`                        | List accounts (role-scoped)                                | Bank Accounts          | Yes  | CUSTOMER (own only), EMPLOYEE/ADMIN (all accounts; implemented)                                                                          | Implemented | P1       | `bank_accounts`, `account_types`                                                                                                                                                             |
-| C-11 | GET    | `/api/accounts/:account_id`            | Get account details                                        | Bank Accounts          | Yes  | Owner CUSTOMER, EMPLOYEE/ADMIN (implemented)                                                                                             | Implemented | P1       | `bank_accounts`, `account_types`                                                                                                                                                             |
-| C-12 | POST   | `/api/transactions/deposits`           | Deposit cash into a customer account                       | Financial Transactions | Yes  | EMPLOYEE only (implemented; ADMIN/CUSTOMER forbidden)                                                                                  | Implemented | P1       | `transactions`, `transaction_types`, `bank_accounts`, `customers`, `users`, `fees`, `journal_entries`, `journal_entry_lines`, `ledger_accounts`, `audit_logs`                              |
-| C-13 | POST   | `/api/transactions/withdrawals`        | Withdraw cash from a customer account                      | Financial Transactions | Yes  | EMPLOYEE only (implemented; ADMIN/CUSTOMER forbidden)                                                                                  | Implemented | P1       | Same as deposit + balance/fee checks, `audit_logs`                                                                                                                                           |
-| C-14 | POST   | `/api/transactions/transfers`          | Internal transfer between accounts (supports amount modes) | Financial Transactions | Yes  | CUSTOMER only (implemented; EMPLOYEE/ADMIN forbidden; owner of source account, approved customer + active account rules)                 | Implemented | P1       | `transactions`, `transaction_types`, `bank_accounts`, `customers`, `users`, `fees`, `transaction_limits`, `journal_entries`, `journal_entry_lines`, `ledger_accounts`, `audit_logs`           |
-| C-15 | GET    | `/api/transactions`                    | List transactions (role-scoped/filterable)                 | Financial Transactions | Yes  | CUSTOMER (own source/destination accounts only), EMPLOYEE/ADMIN (all)                                                                                             | Implemented | P1       | `transactions`, `transaction_types`, `bank_accounts`                                                                                                                                |
-| C-16 | GET    | `/api/transactions/:transaction_id`    | Get transaction details                                    | Financial Transactions | Yes  | CUSTOMER (own source/destination accounts only; actor IDs omitted), EMPLOYEE/ADMIN (all; actor IDs included)                                                                                         | Implemented | P1       | `transactions`, `transaction_types`, `bank_accounts`                                                                                          |
-| C-16A | GET   | `/api/accounts/:account_id/statement`   | Get an account statement with balances, items, summary, pagination | Financial Transactions | Yes  | Owner CUSTOMER (own accounts only; `403` otherwise), EMPLOYEE/ADMIN (any existing account; `404` missing)                                                                                        | Implemented | P1       | `journal_entry_lines`, `bank_accounts`, `account_types`, `transactions`, `transaction_types`, `users`, `employees`, `customers`              |
-| C-18 | POST   | `/api/beneficiaries`                   | Create a beneficiary for the authenticated customer        | Beneficiaries          | Yes  | CUSTOMER only (EMPLOYEE/ADMIN forbidden)                                                                                                 | Implemented | P2       | `beneficiaries`, `bank_accounts`, `customers`, `users`                                                                                         |
-| C-19 | GET    | `/api/beneficiaries`                   | List the authenticated customer's beneficiaries            | Beneficiaries          | Yes  | CUSTOMER only (EMPLOYEE/ADMIN forbidden)                                                                                                 | Implemented | P2       | `beneficiaries`, `bank_accounts`                                                                                                               |
-| C-20 | GET    | `/api/beneficiaries/:beneficiary_id`   | Get beneficiary details by ID                              | Beneficiaries          | Yes  | CUSTOMER only (EMPLOYEE/ADMIN forbidden); owner only                                                                                     | Implemented | P2       | `beneficiaries`, `bank_accounts`, `customers`, `users`                                                                                         |
-| C-21 | PATCH  | `/api/beneficiaries/:beneficiary_id`   | Update beneficiary details (nickname only)                 | Beneficiaries          | Yes  | CUSTOMER only (EMPLOYEE/ADMIN forbidden); owner only                                                                                     | Implemented | P2       | `beneficiaries`, `bank_accounts`, `customers`, `users`                                                                                         |
-| C-22 | DELETE | `/api/beneficiaries/:beneficiary_id`   | Delete a beneficiary                                       | Beneficiaries          | Yes  | CUSTOMER only (EMPLOYEE/ADMIN forbidden); owner only                                                                                     | Implemented | P2       | `beneficiaries`                                                                                                                                |
-| C-23 | POST   | `/api/employees`                       | Create EMPLOYEE or ADMIN account                           | Employee Management    | Yes  | ADMIN only (implemented; EMPLOYEE/CUSTOMER forbidden)                                                                                      | Implemented | P1       | `users`, `employees`, `audit_logs`                                                                                                         |
-| C-24 | GET    | `/api/employees`                       | List employees (paginated, role/status filters)            | Employee Management    | Yes  | ADMIN only (implemented)                                                                                                                   | Implemented | P1       | `users`, `employees`                                                                                                                       |
-| C-25 | GET    | `/api/employees/:employee_id`          | Get employee details                                       | Employee Management    | Yes  | ADMIN or self (implemented; CUSTOMER forbidden)                                                                                            | Implemented | P1       | `users`, `employees`                                                                                                                       |
-| C-26 | PATCH  | `/api/employees/:employee_id`          | Update employee profile fields                             | Employee Management    | Yes  | ADMIN any / EMPLOYEE self (`full_name`/`phone` only) (implemented)                                                                         | Implemented | P1       | `users`, `employees`, `audit_logs`                                                                                                         |
-| C-27 | PATCH  | `/api/employees/:employee_id/status`   | Suspend/reactivate employee                                | Employee Management    | Yes  | ADMIN only (implemented; self-suspension and last-active-ADMIN suspension rejected)                                                      | Implemented | P1       | `users`, `employees`, `sessions`, `audit_logs`                                                                                           |
-| C-28 | GET    | `/api/audit-logs`                      | List audit logs (filtered, paginated, ADMIN-only read-only explorer) | Audit                  | Yes  | ADMIN only (implemented; `actor_user_id`, `action`, `entity_type`, `entity_id`, `from`/`to` filters; `page`/`page_size`/`sort`/`order`)   | Implemented | P3       | `audit_logs`, `users`                                                                                                                    |
-| C-29 | GET    | `/api/reports/employee-activity`       | Employee activity summary (total activity, per-action counts, first/last activity timestamps within a date range) | Reports                | Yes  | ADMIN only (implemented; `from`/`to` filters, optional `employee_id`; `page`/`page_size`/`sort`/`order`)                                 | Implemented | P3       | `employees`, `users`, `audit_logs`                                                                                                       |
+`POST /api/auth/logout` is a special case: it does **not** use the `auth` middleware. It independently validates the Bearer JWT and attempts to delete the matching unexpired session. A valid, unexpired JWT with no matching database session is treated as an idempotent logout; a missing, invalid, or expired JWT, or a mismatched/expired existing session, returns `401`.
 
-### 4.2 Additional Endpoints (useful, not essential for first version)
+PENDING or REJECTED customers can log in and inspect their authenticated profile/status, but they cannot perform customer financial operations that require an approved customer.
 
-| #    | Method | URL                                               | Purpose                                                                                                     | Category               | Auth | Role/Permission                                       | Status      | Priority | Related tables                                                                                                                     |
-| ---- | ------ | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ---------------------- | ---- | ----------------------------------------------------- | ----------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| C-17 / A-01 | POST   | `/api/transactions/:transaction_id/reversal`      | Reverse a completed transaction in full (creates `REVERSAL` transaction with mirrored journal, original fee refunded; original status becomes `REVERSED` on success) | Financial Transactions | Yes  | EMPLOYEE only (implemented)                           | Implemented | P2       | `transactions`, `transaction_types`, `bank_accounts`, `users`, `fees`, `journal_entries`, `journal_entry_lines`, `ledger_accounts`, `audit_logs` |
-| A-02 | GET    | `/api/accounts/:account_id/transactions`          | List transactions for a specific account                                                                    | Financial Transactions | Yes  | Owner CUSTOMER, EMPLOYEE/ADMIN (TBD)                  | Planned     | P2       | `transactions`, `transaction_types`, `bank_accounts`                                                                               |
-| A-03 | GET    | `/api/beneficiaries`                              | List current customer's beneficiaries                                                                       | Beneficiaries          | Yes  | CUSTOMER (self)                                       | Implemented | P2       | `beneficiaries`, `bank_accounts`                                                                                                   |
-| A-04 | POST   | `/api/beneficiaries`                              | Add beneficiary account for current customer                                                                | Beneficiaries          | Yes  | CUSTOMER (self)                                        | Implemented | P2       | `beneficiaries`, `customers`, `bank_accounts`                                                                                      |
-| A-05 | DELETE | `/api/beneficiaries/:beneficiary_id`              | Remove beneficiary                                                                                          | Beneficiaries          | Yes  | CUSTOMER (self/owner)                                 | Implemented | P2       | `beneficiaries`                                                                                                                    |
-| A-06 | GET    | `/api/fees`                                       | List configured fees                                                                                        | Fees & Limits          | Yes  | EMPLOYEE/ADMIN (TBD; read-only)                       | Planned     | P2       | `fees`, `transaction_types`                                                                                                        |
-| A-07 | GET    | `/api/transaction-limits`                         | List configured transaction limits                                                                          | Fees & Limits          | Yes  | EMPLOYEE/ADMIN (TBD; read-only)                       | Planned     | P2       | `transaction_limits`, `transaction_types`                                                                                          |
-| A-08 | GET    | `/api/audit-logs`                                 | List audit logs (filtered)                                                                                  | Audit                  | Yes  | ADMIN (implemented)                                           | Implemented | P3       | `audit_logs`, `users`                                                                                                              |
-| A-09 | GET    | `/api/failed-attempts`                            | List failed attempts (filtered)                                                                             | Audit                  | Yes  | ADMIN (TBD)                                           | Planned     | P3       | `failed_attempts`, `users`, `transaction_types`, `bank_accounts`                                                                   |
-| A-10 | GET    | `/api/reports/daily-transaction-summary`          | Daily totals/counts by transaction type                                                                     | Reports                | Yes  | EMPLOYEE, ADMIN (TBD)                                 | Planned     | P3       | `transactions`, `transaction_types`                                                                                                |
-| A-11 | GET    | `/api/transactions/:transaction_id/journal-entry` | Get journal entry and lines for a transaction                                                               | Accounting             | Yes  | EMPLOYEE, ADMIN (TBD)                                 | Planned     | P3       | `journal_entries`, `journal_entry_lines`, `ledger_accounts`, `transactions`                                                        |
-| A-12 | PATCH  | `/api/accounts/:account_id/status`                | Freeze/activate/close account (as allowed)                                                                  | Bank Accounts          | Yes  | EMPLOYEE only (implemented; ADMIN/CUSTOMER forbidden) | Implemented | P3       | `bank_accounts`, `transactions`, `employees`, `audit_logs`                                                                         |
+### Response conventions
 
-### 4.3 Undecided Endpoints (require decision before contract finalization)
+Most feature endpoints return a success envelope:
 
-| #    | Method | URL (PROPOSED)                      | Purpose                    | Why undecided                                                                                                        | Status                        | Related tables                                                       |
-| ---- | ------ | ----------------------------------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------- | ----------------------------- | -------------------------------------------------------------------- |
-| U-01 | POST   | `/api/users/employees`              | Create employee/admin user | Superseded by Phase 10: implemented as `POST /api/employees` (C-23, ADMIN only, atomic subtype creation); `/api/users/*` paths not used | Implemented (as C-23) | `users`, `employees`, `audit_logs`                                                 |
-| U-02 | PATCH  | `/api/users/:user_id/status`        | Suspend/activate user      | Superseded by Phase 10: implemented as `PATCH /api/employees/:employee_id/status` (C-27, ADMIN only, session deletion on suspend, last-admin guard) | Implemented (as C-27) | `users`, `employees`, `sessions`, `audit_logs`                                                  |
-| U-03 | GET    | `/api/users`                        | List users                 | Admin scope/privacy not defined                                                                                      | Planned (blocked by decision) | `users`                                                              |
-| U-04 | PATCH  | `/api/fees/:fee_id`                 | Update fee amount          | Admin-only config change rules/audit expectations TBD                                                                | Planned (blocked by decision) | `fees`, `transaction_types`, `employees`, `audit_logs`               |
-| U-05 | PATCH  | `/api/transaction-limits/:limit_id` | Update daily limit         | Same as fees                                                                                                         | Planned (blocked by decision) | `transaction_limits`, `transaction_types`, `employees`, `audit_logs` |
-| U-06 | GET    | `/api/journal-entries`              | List journal entries       | Accounting visibility/authorization is sensitive and TBD                                                             | Planned (blocked by decision) | `journal_entries`, `journal_entry_lines`, `transactions`             |
+```json
+{
+  "status": "success",
+  "data": {}
+}
+```
 
-### 4.4 Rejected Endpoints (explicitly not in scope by decision)
+List endpoints generally return `data.items` and `data.pagination`, with:
 
-| #    | Method | URL                           | Purpose                           | Reason rejected                                                     | Status               | Related tables       |
-| ---- | ------ | ----------------------------- | --------------------------------- | ------------------------------------------------------------------- | -------------------- | -------------------- |
-| R-01 | POST   | `/api/auth/register/employee` | Public/self employee registration | Not allowed by current decision (public customer registration only) | Rejected by decision | `users`, `employees` |
+```json
+{
+  "page": 1,
+  "page_size": 20,
+  "total_items": 0,
+  "total_pages": 0
+}
+```
 
-## 5. Endpoint Selection Rationale (scope control)
+Pagination defaults to `page=1` and `page_size=20`; the maximum page size is 100 on the routes that implement pagination.
 
-- **Included:** endpoints that demonstrate core schema relationships (users/subtypes/sessions, accounts, transactions, journal entries, fees/limits, audit/failed attempts).
-- **Excluded as public CRUD:** `journal_entries`, `journal_entry_lines`, `sessions`, `audit_logs`, `failed_attempts` are system-generated/internal records; no public create/update/delete endpoints.
-- **No table-per-CRUD:** reference tables (`account_types`, `transaction_types`, `ledger_accounts`) are not exposed as CRUD in v1; they can be seeded/managed by DB admins only (TBD if ever exposed).
-- **Beneficiaries:** limited to customer-owned endpoint CRUD (create/list/get/update nickname/delete, C-18..C-22) because the schema supports them; implemented transfers (C-14) do not use beneficiaries.
-- **No duplicate-history feature creep:** `GET /api/transactions` is the general role-scoped transaction query; `GET /api/accounts/:account_id/transactions` (A-02) is an optional convenience endpoint scoped to one account. If both are implemented, they must share filtering/authorization rules and avoid divergent behavior.
+The health endpoint is an intentional exception and currently returns:
 
-## 6. Recommended Implementation Order
+```json
+{
+  "success": true,
+  "message": "OK"
+}
+```
 
-1. **Auth foundation** (C-02/C-03/C-04/C-05): customer registration, login, DB-session-backed JWT validation (hash + session + expiry + user status), me, logout — **implemented in code** (source-verified; not runtime-verified against live PostgreSQL).
-2. **Customer review** (C-06/C-07/C-08): customer listing/details and employee-only approval/rejection with transactional customer review + `audit_logs` insertion — **implemented in code** (source-verified; not runtime-verified against live PostgreSQL).
-3. **Account opening/read/status** (C-09/C-10/C-11/A-12): approved-customer + active-user checks, 16-digit `crypto` account numbers, role-scoped reads, state transitions (`ACTIVE`↔`FROZEN`, `ACTIVE`/`FROZEN`→`CLOSED`), and transactional `audit_logs` — **implemented in code** (source-verified; not runtime-verified against live PostgreSQL).
-4. **Deposits/withdrawals** (C-12/C-13): employee-only operations, locking affected `bank_accounts` rows (`FOR UPDATE`) and verifying `ACTIVE` status, atomic balance+transaction+journal — **implemented in code** (source-verified; not runtime-verified against live PostgreSQL).
-5. **Transfers** (C-14): CUSTOMER-only ownership, amount modes, configured limits/fees, concurrency/idempotency — **implemented in code** (source-verified; not runtime-verified against live PostgreSQL).
-6. **Transaction history** (C-15/C-16): role-scoped reads — **implemented in code and runtime-verified against a disposable PostgreSQL copy on 2026-12-15** (including D1; live project database not modified).
-7. **Beneficiaries** (C-18/C-19/C-20/C-21/C-22): CUSTOMER-only create/list/get/update/delete with ownership checks, self-beneficiary prevention, and duplicate handling — **implemented in code** (source-verified; not runtime-verified against live PostgreSQL).
-8. **Employee management** (C-23..C-27): ADMIN-only creation (EMPLOYEE/ADMIN), ADMIN-only listing, ADMIN-or-self details/updates with field restrictions, ADMIN-only suspend/reactivate with session deletion and last-active-admin guard, atomic `EMPLOYEES` audit logging — **implemented in code and runtime-verified against a disposable PostgreSQL copy on 2026-12-15 (54/54 checks)**; live database not modified; first ADMIN remains a manual DB bootstrap (no bootstrap endpoint).
-9. **Additional ops**: reports, failed-attempt reads. (Audit-log read `GET /api/audit-logs` implemented as C-28.)
+Error responses are not yet one perfectly uniform contract. The global handler returns `status` and `message`, and includes `errors` for supported validation errors; malformed JSON, oversized bodies, known database constraints, application errors, and unexpected errors have separate handling. Do not assume every error response includes an `errors` array.
 
-## 7. Unresolved Decisions (must be approved before final contract/implementation)
+### Financial POST request protection
 
-- Exact role/permission matrix (ADMIN vs EMPLOYEE) for reports and config/audit access (customer listing/details and account listing/details are implemented for EMPLOYEE/ADMIN; customer approval, account opening, account status updates, deposits, withdrawals, and reversals are implemented for EMPLOYEE only; transfers and all beneficiary management endpoints are implemented for CUSTOMER only; employee management roles are implemented in Phase 10: ADMIN-only create/list/status and ADMIN-or-self details/update).
-- Whether PENDING/REJECTED customers can access any endpoint besides registration/login/me for status visibility (approved: may log in to view status; exact endpoint scope PROPOSED/TBD).
-- Suspension workflow/permissions for employees are decided and implemented in Phase 10 (C-27: ADMIN only, self-suspension forbidden, session deleted on suspend, fresh login after reactivation, last-active-ADMIN guard); any general/customer suspension workflow remains undecided.
-- Reversal operational rules are decided and implemented in code: EMPLOYEE only (no maker-checker in V1), mandatory trimmed `reason` (1–255 chars), full reversal only of `COMPLETED` DEPOSIT/WITHDRAWAL/TRANSFER at most once (a `REVERSAL` cannot be reversed), no time limit, original fee fully refunded via the mirrored journal. Original financial fields and original journal entry remain unchanged; only the original status changes to `REVERSED`.
-- Idempotency for deposits/withdrawals/transfers is implemented in code (required UUID `Idempotency-Key`; identical replay returns `200`, different request returns `409`); reversals use the same mechanism (fingerprint = reversal type + original id + reason, checked before and after the original-row lock, with unique-violation recovery).
-- Money JSON format (`"10.00"` decimal string) and parsing rules are implemented for deposits/withdrawals/transfers; conventions for future endpoints remain PROPOSED.
-- Pagination/filter/sort conventions (PROPOSED).
-- Whether to normalize `GET /api/health` to the feature success envelope (TBD; current implementation differs).
-- Whether to expose accounting/journal endpoints and to whom.
-- Employee/admin creation flow is decided and implemented in Phase 10 (C-23: ADMIN-only creation of EMPLOYEE/ADMIN via `/api/employees`; no public registration per R-01; the first ADMIN remains a manual, atomic `users`+`employees` DB bootstrap operation — no bootstrap/seed endpoint or environment backdoor).
-- Audit log write strategy: implemented for successful customer approval/rejection (`CUSTOMER_APPROVED`/`CUSTOMER_REJECTED`), bank account opening/status updates (`ACCOUNT_OPENED`/`ACCOUNT_FROZEN`/`ACCOUNT_ACTIVATED`/`ACCOUNT_CLOSED`), and completed deposits/withdrawals/transfers (`DEPOSIT_COMPLETED`/`WITHDRAWAL_COMPLETED`/`TRANSFER_COMPLETED`) and completed reversals (`TRANSACTION_REVERSED`) and employee management (`EMPLOYEE_CREATED`/`EMPLOYEE_UPDATED`/`EMPLOYEE_SUSPENDED`/`EMPLOYEE_REACTIVATED`, `EMPLOYEES`) in the same DB transaction as the primary write; write strategy for other operations remains PROPOSED; no public write endpoints.
-- Daily transfer limit basis is implemented in code: the configured `transaction_limits` daily limit (currently 50,000 EGP) applies to successful transfers' total debit (`amount + fee_amount`) for the Africa/Cairo local calendar day.
-- Failed-attempt logging is implemented for invalid login credentials (`LOGIN`) and confirmed business failures in deposit/withdrawal/transfer/reversal operations (`FINANCIAL_TRANSACTION`, after rollback via a separate pool query); unexpected database/internal/config errors are not recorded as business failures and logging failures never mask original errors. No lockout/auto-blocking policy is implemented and no failed-attempt read endpoint exists (`A-09` remains Planned).
+Deposits, withdrawals, transfers, and reversals require an `Idempotency-Key` request header containing a UUID. Identical replays return the original result; reuse of the key for a different request conflicts. The exact request fingerprint differs by operation.
 
-## 8. Security/Authorization Notes
+## 3. Implemented endpoint inventory
 
-- Never expose `password_hash`, `session_token_hash`, raw JWT secrets, or raw DB errors.
-- Enforce ownership checks for CUSTOMER resources (own profile, own accounts, own transactions/transfers).
-- JWT identifies the authenticated **user** (`users.user_id`). For employee-referenced actions (`processed_by_employee_id`, `opened_by_employee_id`, `reviewed_by`), resolve the employee record via `employees.user_id = authenticated user's users.user_id`; do not assume a separate employee ID namespace and do not accept client-supplied employee IDs.
-- Validate all external input with Zod; do not trust client-supplied role, status, balance, fee, limit, or employee identity values.
-- Use DB transactions + row locking (`SELECT ... FOR UPDATE`) for balance-affecting operations.
-- Use idempotency for financial POSTs to prevent duplicate effects on retries (PROPOSED mechanism).
-- Rate limiting/brute-force protection is not implemented (TBD/PROPOSED).
+All paths below are relative to the `/api` base path.
+
+### 3.1 System and authentication
+
+| Method | Path | Authentication / access | Request contract and behavior |
+| --- | --- | --- | --- |
+| GET | `/health` | Public | Liveness check. Returns `{ "success": true, "message": "OK" }`; it does not use the feature success envelope. |
+| POST | `/auth/register/customer` | Public | Body: `full_name`, `email`, `password`, `phone`, `national_id`, `date_of_birth`, `address`. Creates the user and customer records atomically with the customer awaiting approval. Does not create a session or issue a JWT. |
+| POST | `/auth/login` | Public | Body: `email`, `password`. Rejects suspended users. Creates/replaces the user's database session and returns an access token plus a safe user profile. |
+| POST | `/auth/logout` | Valid Bearer JWT; independently validated by the handler | Does not use `auth` middleware. Deletes the matching unexpired session when present. A valid token with no matching session is an idempotent success. |
+| GET | `/auth/me` | Any authenticated, non-suspended user | Returns the authenticated user's safe profile. Customer profiles include `approval_status`; password hashes, token hashes, and session identifiers are not exposed. |
+
+### 3.2 Customer management
+
+| Method | Path | Authentication / access | Request contract and behavior |
+| --- | --- | --- | --- |
+| GET | `/customers` | `EMPLOYEE`, `ADMIN` | Paginated customer list. Query: optional `approval_status`, `status`, `page`, `page_size`, `sort=created_at`, and `order` (`asc` or `desc`). |
+| GET | `/customers/:customer_id` | `EMPLOYEE`, `ADMIN` | Returns a customer profile and approval information. `customer_id` must be a positive BIGINT string. |
+| PATCH | `/customers/:customer_id/approval` | `EMPLOYEE` only | Strict body: accepts only `approval_status` set to `APPROVED` or `REJECTED`. Only a customer currently in `PENDING` approval state can be reviewed. The review and its audit record are committed atomically. |
+| PATCH | `/customers/:customer_id/status` | `EMPLOYEE` only | Body: `{ "status": "SUSPENDED", "reason": "..." }` or `{ "status": "ACTIVE", "reason"?: "..." }`. A suspension reason is trimmed and must contain 1–255 characters. Same-status transitions conflict. Suspension deactivates the user and deletes the customer's session; reactivation does not create a new session. Customer approval status, account status, and balances are not changed by this endpoint. |
+
+### 3.3 Bank accounts and statements
+
+| Method | Path | Authentication / access | Request contract and behavior |
+| --- | --- | --- | --- |
+| POST | `/accounts` | `EMPLOYEE` only | Strict body: `customer_id`, `account_type_id`. The customer must be approved and active and must satisfy the single non-closed-account rule. The account number is generated by the server. |
+| GET | `/accounts` | `CUSTOMER` (own accounts only), `EMPLOYEE`, `ADMIN` | Paginated list. Query: optional `customer_id`, `status`, `page`, `page_size`, `sort=opened_at`, and `order` (`asc` or `desc`). Customers cannot use this endpoint to inspect another customer's accounts. |
+| GET | `/accounts/:account_id` | `CUSTOMER` (own account only), `EMPLOYEE`, `ADMIN` | Returns an account. Customers are restricted to their own accounts; employees and admins can inspect any existing account. |
+| PATCH | `/accounts/:account_id/status` | `EMPLOYEE` only | Strict body: accepts only `status` set to `ACTIVE`, `FROZEN`, or `CLOSED`. Supports ACTIVE↔FROZEN and ACTIVE/FROZEN→CLOSED. A closed account cannot be reopened; closing requires a zero balance and no pending transactions. |
+| GET | `/accounts/:account_id/statement` | `CUSTOMER` (own account only), `EMPLOYEE`, `ADMIN` | Query: optional `from`, `to`, `transaction_type`, `status`; `page`, `page_size`, and `order` (`asc` or `desc`). Returns opening/closing balances, paginated debit/credit items with running balances, and a per-type summary. Customer responses omit actor IDs; staff responses may include them. The read is performed in a `REPEATABLE READ READ ONLY` transaction. |
+
+### 3.4 Financial transactions
+
+| Method | Path | Authentication / access | Request contract and behavior |
+| --- | --- | --- | --- |
+| POST | `/transactions/deposits` | `EMPLOYEE` only | Strict body: `destination_account_id`, positive decimal-string `amount`, optional `description`. Requires `Idempotency-Key`. |
+| POST | `/transactions/withdrawals` | `EMPLOYEE` only | Strict body: `source_account_id`, positive decimal-string `amount`, optional `description`. Requires `Idempotency-Key`. |
+| POST | `/transactions/transfers` | `CUSTOMER` only | Strict body: `source_account_id`, `destination_account_id`, `amount`, `amount_mode`, optional `description`. `amount_mode` is `RECIPIENT_AMOUNT` or `TOTAL_DEBIT`. The customer must own the source account. Requires `Idempotency-Key`. |
+| POST | `/transactions/:transaction_id/reversal` | `EMPLOYEE` only | Strict body: `{ "reason": "..." }`; reason is trimmed and must contain 1–255 characters. Requires `Idempotency-Key`. Supports a full reversal of an eligible completed DEPOSIT, WITHDRAWAL, or TRANSFER; a transaction can be reversed at most once and a REVERSAL cannot itself be reversed. |
+| GET | `/transactions` | `CUSTOMER` (own source/destination accounts only), `EMPLOYEE`, `ADMIN` | Paginated transaction history. Query: optional `account_id`, `transaction_type`, `status`, `from`, `to`; `page`, `page_size`, `sort=created_at`, and `order` (`asc` or `desc`). Customer ownership is enforced server-side in the database query. |
+| GET | `/transactions/:transaction_id` | `CUSTOMER` (own source/destination accounts only), `EMPLOYEE`, `ADMIN` | Returns transaction details for a transaction the requester is allowed to see. An inaccessible transaction is hidden from a customer as `404`. Actor identifiers are staff-only; idempotency and internal accounting data are not exposed. |
+
+### 3.5 Beneficiaries
+
+Beneficiaries are optional saved-account shortcuts. Saving a beneficiary does not execute a transfer; transfers are submitted through `/transactions/transfers` and can be made without saving a beneficiary.
+
+| Method | Path | Authentication / access | Request contract and behavior |
+| --- | --- | --- | --- |
+| POST | `/beneficiaries` | `CUSTOMER` only | Strict body: `beneficiary_account_id` (positive BIGINT string), optional `nickname` (max 50 characters). The target must be an active account, must not belong to the requester, and must not already be saved by that customer. |
+| GET | `/beneficiaries` | `CUSTOMER` only | Returns the authenticated customer's own beneficiaries. Supports `page`, `page_size`, `sort=created_at`, and `order` (`asc` or `desc`). |
+| GET | `/beneficiaries/:beneficiary_id` | `CUSTOMER` only; owner only | Returns the selected beneficiary's details. A beneficiary belonging to another customer is forbidden. |
+| PATCH | `/beneficiaries/:beneficiary_id` | `CUSTOMER` only; owner only | Strict body permits `nickname` only; value may be a string up to 50 characters or `null`. At least one field must be supplied. |
+| DELETE | `/beneficiaries/:beneficiary_id` | `CUSTOMER` only; owner only | Deletes the saved beneficiary record. It does not delete an account or create a financial transaction. |
+
+### 3.6 Employee management
+
+| Method | Path | Authentication / access | Request contract and behavior |
+| --- | --- | --- | --- |
+| POST | `/employees` | `ADMIN` only | Strict body: `full_name`, `email`, `password`, `phone`, `role` (`EMPLOYEE` or `ADMIN`), `employee_number`, `job_title`, and `hire_date`. Creates the user and employee records plus an audit record atomically. No session is created for the new employee. |
+| GET | `/employees` | `ADMIN` only | Paginated employee list. Query: optional `role`, `status`, `page`, `page_size`, `sort=created_at`, and `order` (`asc` or `desc`). Password hashes are not returned. |
+| GET | `/employees/:employee_id` | `ADMIN` or the employee themselves | An admin can view any employee; an employee can view only their own record. |
+| PATCH | `/employees/:employee_id` | `ADMIN` or the employee themselves | Strict body allows `full_name`, `phone`, `job_title`, and `hire_date`. An employee can update only their own `full_name` and `phone`; an admin can update the additional job fields. Role, status, email, password, employee number, and unknown fields are not accepted by this endpoint. |
+| PATCH | `/employees/:employee_id/status` | `ADMIN` only | Strict body: accepts only `status` set to `ACTIVE` or `SUSPENDED`. Self-suspension and same-status changes conflict. The last active admin is protected. Suspension deletes the target session; reactivation requires a fresh login. |
+
+### 3.7 Audit logs and reports
+
+| Method | Path | Authentication / access | Request contract and behavior |
+| --- | --- | --- | --- |
+| GET | `/audit-logs` | `ADMIN` only | Read-only, paginated audit-log explorer. Query: optional `actor_user_id`, `action` (max 100 characters), `entity_type`, `entity_id`, `from`, `to`; `page`, `page_size`, `sort=created_at`, and `order` (`asc` or `desc`). |
+| GET | `/reports/employee-activity` | `ADMIN` only | Read-only employee activity report. Required query: `from` and `to` ISO 8601 datetimes, with `from < to`. Optional `employee_id`; supports `page`, `page_size`, `sort`, and `order`. Sort fields: `total_activity`, `employee_id`, `employee_number`, `employee_name`, `employee_role`, `employee_status`, `first_activity_at`, and `last_activity_at`. Each item includes employee identity/status, total activity, per-action counts, and first/last activity timestamps. |
+
+## 4. Current access-control summary
+
+| Role | Current API access summary |
+| --- | --- |
+| Public | Health, customer registration, login. Logout is available with a valid Bearer JWT and validates it independently. |
+| CUSTOMER | Own profile through `/auth/me`; own accounts and statements; own transactions; transfers from an account they own; beneficiary management for their own saved beneficiaries. |
+| EMPLOYEE | Customer list/details and customer approval/status changes; account opening/status changes; deposits, withdrawals, and reversals; role-scoped account/transaction/statement reads; employee self-service profile endpoints. |
+| ADMIN | Employee management, audit-log reads, employee-activity report, and the account/customer/transaction read operations explicitly allowed above. ADMIN is **not** automatically authorized for every employee-only operation: several write routes deliberately require `EMPLOYEE` only. |
+
+Always follow the route's actual `authorize(...)` declaration. Do not infer that ADMIN inherits EMPLOYEE permissions.
+
+## 5. Audit and failed-attempt recording
+
+The source currently writes audit records atomically with successful primary operations for:
+
+- Customer approval/rejection and customer suspension/reactivation.
+- Account opening and account status changes.
+- Completed deposits, withdrawals, transfers, and reversals.
+- Employee creation, profile updates, suspension, and reactivation.
+
+Beneficiary CRUD is not currently written to `audit_logs`. Failed business operations do not create the corresponding success audit record.
+
+Failed-attempt recording is a separate mechanism and is implemented for invalid login credentials (`LOGIN`) and selected confirmed financial business failures (`FINANCIAL_TRANSACTION`). Financial failure records are written after the financial transaction is rolled back, using a separate pool query. Unexpected database/internal/configuration errors are not treated as business failures, and a failure to record an attempt must not mask the original operation error.
+
+There is currently **no read endpoint** for `failed_attempts`. The existence of write-side recording does not mean failed attempts can be queried through the API.
+
+## 6. Planned, superseded, and rejected endpoints
+
+The following entries are not current implemented routes.
+
+### 6.1 Planned / not implemented
+
+| Method | Proposed path | Purpose / current status |
+| --- | --- | --- |
+| GET | `/users` | User directory. Not mounted; access scope and privacy policy have not been approved. |
+| GET | `/fees` | Read configured fees. Not implemented. |
+| GET | `/transaction-limits` | Read configured transaction limits. Not implemented. |
+| PATCH | `/fees/:fee_id` | Update a fee. Requires an approved configuration-change and audit policy. |
+| PATCH | `/transaction-limits/:limit_id` | Update a transaction limit. Requires an approved configuration-change and audit policy. |
+| GET | `/failed-attempts` | Read failed-attempt records. Write-side recording exists, but no read route is mounted. |
+| GET | `/reports/daily-transaction-summary` | Daily transaction totals/counts. Not implemented. |
+| GET | `/transactions/:transaction_id/journal-entry` | Read a transaction's journal entry and lines. Not implemented. |
+| GET | `/journal-entries` | List journal entries. Accounting visibility and authorization are not approved. |
+| GET | `/accounts/:account_id/transactions` | Optional account-specific transaction-history convenience route. Not implemented; the existing `GET /transactions` supports an `account_id` filter and applies role-based ownership rules. |
+
+### 6.2 Superseded proposals
+
+| Older proposal | Current replacement |
+| --- | --- |
+| `POST /users/employees` | `POST /employees` — ADMIN-only employee/admin creation. |
+| `PATCH /users/:user_id/status` | `PATCH /employees/:employee_id/status` — ADMIN-only employee suspension/reactivation. |
+
+There is no mounted `/api/users` router. The superseded paths must not be documented or consumed as live endpoints.
+
+### 6.3 Rejected endpoint
+
+| Method | Proposed path | Reason |
+| --- | --- | --- |
+| POST | `/auth/register/employee` | Public/self employee registration is not allowed. Employee and admin accounts are created through the ADMIN-only `POST /employees` route. |
+
+## 7. Implementation boundaries and security notes
+
+- There are no public create/update/delete endpoints for `sessions`, `audit_logs`, `failed_attempts`, `journal_entries`, or `journal_entry_lines`; these records are maintained internally by the application.
+- There is no generic CRUD API for reference tables such as `account_types`, `transaction_types`, or `ledger_accounts`.
+- Never expose `password_hash`, `session_token_hash`, JWT secrets, idempotency keys, or raw database errors.
+- The JWT subject identifies the user (`users.user_id`). For employee-referenced database columns, resolve the employee row through `employees.user_id`; do not treat a user ID and employee row ID as interchangeable without that relationship.
+- Never accept the caller's role, employee identity, account balance, fee, or transaction limit as authoritative input. Resolve trusted values from the authenticated session and database.
+- Customer ownership is enforced on the server. A client-provided resource ID or filter is not proof of ownership.
+- Financial writes rely on database transactions, appropriate row locks, and idempotency. Do not weaken those guarantees when changing a controller or repository.
+- The API currently has no dedicated fees/limits administration endpoints and no failed-attempt read endpoint.
+
+## 8. Source map
+
+| Concern | Main source locations |
+| --- | --- |
+| App-level health route and `/api` mount | `src/app.ts` |
+| Route mounting | `src/routes/index.ts` |
+| Authentication | `src/routes/auth.routes.ts`, `src/middlewares/auth.middleware.ts`, `src/validators/auth.validator.ts` |
+| Customers | `src/routes/customers.routes.ts`, `src/validators/customers.validator.ts` |
+| Accounts | `src/routes/accounts.routes.ts`, `src/validators/accounts.validator.ts` |
+| Statements | `src/routes/statements.routes.ts`, `src/validators/statements.validator.ts`, `src/services/statements.service.ts` |
+| Transactions | `src/routes/transactions.routes.ts`, `src/validators/transactions.validator.ts` |
+| Beneficiaries | `src/routes/beneficiaries.routes.ts`, `src/validators/beneficiaries.validator.ts` |
+| Employees | `src/routes/employees.routes.ts`, `src/validators/employees.validator.ts` |
+| Audit logs | `src/routes/audit-logs.routes.ts`, `src/validators/audit-logs.validator.ts`, `src/services/audit-logs.service.ts` |
+| Employee activity report | `src/routes/reports.routes.ts`, `src/validators/reports.validator.ts`, `src/services/reports.service.ts` |
+| Error response handling | `src/middlewares/global-error-handler.ts` |
+| Test execution/isolation status | `package.json`, `tests/setup-env.ts`, `src/config/env-schema.ts`, and `docs/DEVELOPMENT_STATUS.md` |

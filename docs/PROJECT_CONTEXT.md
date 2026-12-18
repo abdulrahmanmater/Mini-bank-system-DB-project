@@ -1,80 +1,214 @@
-# Project Context - Mini Banking System
+# Project Context — Mini Banking System
 
-## Purpose
+## 1. Project Overview
 
-A mini banking backend for internal banking operations, designed around PostgreSQL and double-entry bookkeeping. The documented scope includes customer bank accounts, internal transfers, employee-processed deposits and withdrawals, customer registration review, fees, daily transaction limits, audit logs, failed-attempt logs, and user sessions.
+Mini Banking System is a university database-focused project with a demonstration backend API. It is designed to demonstrate relational database design, data integrity, SQL transactions, concurrency control, and double-entry bookkeeping.
 
-## Current Status
+The system models a small internal bank:
 
-- The PostgreSQL schema exists and is the source of truth. It is documented in `docs/DATABASE_SCHEMA.md` (verified 2026-12-13 against PostgreSQL 18.4, database `mini_bank_system`).
-- The backend is a layered Express/TypeScript API with implemented endpoints: `GET /api/health`, `POST /api/auth/register/customer`, `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/logout`, `GET /api/customers`, `GET /api/customers/:customer_id`, `PATCH /api/customers/:customer_id/approval`, `POST /api/accounts`, `GET /api/accounts`, `GET /api/accounts/:account_id`, `PATCH /api/accounts/:account_id/status`, `POST /api/transactions/deposits`, `POST /api/transactions/withdrawals`, `POST /api/transactions/transfers`, `POST /api/transactions/:transaction_id/reversal`, `GET /api/transactions`, `GET /api/transactions/:transaction_id`, `POST /api/beneficiaries`, `GET /api/beneficiaries`, `GET /api/beneficiaries/:beneficiary_id`, `PATCH /api/beneficiaries/:beneficiary_id`, `DELETE /api/beneficiaries/:beneficiary_id`, `POST /api/employees`, `GET /api/employees`, `GET /api/employees/:employee_id`, `PATCH /api/employees/:employee_id`, `PATCH /api/employees/:employee_id/status` (employee management, C-23..C-27, runtime-verified against a disposable PostgreSQL copy — 54/54 checks, 2026-12-15; live database not used for tests). Authentication, JWT + database-session validation middleware, customer management, bank account, deposit/withdrawal, transfer, reversal, transaction-history, beneficiary management, and employee management endpoints are implemented in code (reversal, earlier feature endpoints, and beneficiary endpoints not runtime-verified against live PostgreSQL; history/details and employee management runtime-verified against disposable copies — see `docs/MASTER_CONTEXT.md`); other remaining feature endpoints are not implemented.
-- Customer management behavior in code: listing/details require `EMPLOYEE` or `ADMIN`; approval/rejection requires `EMPLOYEE` only (`ADMIN`/`CUSTOMER` forbidden), only `PENDING` customers can be reviewed, and the reviewer is resolved from the authenticated user via `employees.user_id`.
-- Bank accounts behavior in code: opening (`POST /api/accounts`) and status updates (`PATCH /api/accounts/:account_id/status`) require `EMPLOYEE` only (`ADMIN`/`CUSTOMER` forbidden), use `FOR UPDATE` row locking, generate 16-digit `crypto` account numbers, enforce `APPROVED` + `ACTIVE` customer checks, enforce allowed transitions (`ACTIVE`↔`FROZEN`, `ACTIVE`/`FROZEN`→`CLOSED`) and zero-balance/no-pending-tx closure rules; reading (`GET /api/accounts`, `GET /api/accounts/:account_id`) allows `CUSTOMER` (own accounts only, including `CLOSED`) and `EMPLOYEE`/`ADMIN` (all accounts).
-- Audit logging is implemented for successful customer approval/rejection (`CUSTOMER_APPROVED`/`CUSTOMER_REJECTED`, `CUSTOMERS`), bank account opening (`ACCOUNT_OPENED`, `BANK_ACCOUNTS`), bank account status updates (`ACCOUNT_FROZEN`/`ACCOUNT_ACTIVATED`/`ACCOUNT_CLOSED`, `BANK_ACCOUNTS`), and completed deposits/withdrawals/transfers (`DEPOSIT_COMPLETED`/`WITHDRAWAL_COMPLETED`/`TRANSFER_COMPLETED`, `TRANSACTIONS`) and completed reversals (`TRANSACTION_REVERSED`, `TRANSACTIONS`) and employee management (`EMPLOYEE_CREATED`/`EMPLOYEE_UPDATED`/`EMPLOYEE_SUSPENDED`/`EMPLOYEE_REACTIVATED`, `EMPLOYEES`) inside the same DB transaction as their primary writes; failed `404`/`409` paths write no audit row. Other operations are not audited yet, and no audit-log read endpoint is implemented.
-- Foundation pieces implemented in code: env config, `pg` pool connection lifecycle, app/server bootstrap, `/api` router (mounting `/api/auth`, `/api/accounts`, `/api/beneficiaries`, `/api/customers`, `/api/employees`, and `/api/transactions`), global error handling, not-found handling, Zod validation middleware, auth/authorization middleware, JWT/password/SHA-256 token-hash utilities, and shared error/status/type definitions.
-- Authentication, customer management, bank accounts, financial transaction (deposits/withdrawals/transfers/reversals/history), beneficiary management, employee management, and related modules are implemented; other feature modules (users/etc.) remain empty placeholders. Beneficiary management lives in the dedicated `beneficiaries.*` module (`/api/beneficiaries`): CUSTOMER-only create/list/get/update/delete with ownership checks, self-beneficiary prevention, duplicate handling, and nickname-only updates; no beneficiary audit logging. Employee management lives in the dedicated `employees.*` module (`/api/employees`): ADMIN-only creation of EMPLOYEE/ADMIN (atomic `users`+`employees`, no session), ADMIN-only listing, ADMIN-or-self details/updates (self limited to `full_name`/`phone`; `employee_number` immutable), ADMIN-only suspension/reactivation (session deleted on suspend, fresh login required, last-active-ADMIN lock guard); hard deletion, role changes, and password management are intentionally excluded, and the first ADMIN remains a manual DB bootstrap.
-- `npm test` is a stub and there is no automated test suite.
+- Customers can register, view their own accounts and transaction information, save optional beneficiaries, and initiate internal transfers.
+- Employees handle customer reviews, account operations, deposits, withdrawals, and transaction reversals.
+- Administrators manage employee accounts and can inspect audit logs and employee activity reports.
 
-## Main Features (documented/intended)
+This is an **educational demonstration system, not a real banking service**. It does not hold or move real funds and has no real payment, card, or external banking integration. The frontend is outside the current backend implementation.
 
-| Area                      | Documented behavior                                                                            | Current API status                                                                                                                                                                                                                                                                                                                                                                                                        |
-| ------------------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Customer registration     | Customer signs up, then waits for approval (`PENDING`/`APPROVED`/`REJECTED`)                   | Registration implemented in code (`POST /api/auth/register/customer`; creates user+customer atomically, no auto-login); customer approval/rejection implemented in code (`PATCH /api/customers/:customer_id/approval`), not runtime-verified against live PostgreSQL                                                                                                                                                      |
-| Employee approval         | Employee reviews a customer application                                                        | Implemented in code: `EMPLOYEE` only (`ADMIN`/`CUSTOMER` forbidden); only `PENDING` customers can be reviewed; reviewer resolved from authenticated user via `employees.user_id`; approval/rejection writes an `audit_logs` row in the same DB transaction (`CUSTOMER_APPROVED`/`CUSTOMER_REJECTED`); already-reviewed customer returns `409`; not runtime-verified against live PostgreSQL                               |
-| Customer management reads | Staff list/view customers                                                                      | Implemented in code: `GET /api/customers` (pagination/filter/sort, `EMPLOYEE`/`ADMIN` only) and `GET /api/customers/:customer_id` (`EMPLOYEE`/`ADMIN` only); not runtime-verified against live PostgreSQL                                                                                                                                                                                                                 |
-| Authentication            | User login and protected access (short-lived access token only; no refresh token)              | Implemented in code: login, `GET /api/auth/me`, `POST /api/auth/logout`, and JWT + DB-session validation middleware. JWT claims: `id` (BIGINT string), `role`, `sid`; complete JWT SHA-256 hashed into `sessions.session_token_hash`; login atomically creates/replaces the single session; logout independently verifies JWT and is idempotent when the session is absent (not runtime-verified against live PostgreSQL) |
-| Account management        | One non-closed bank account per customer; account types SAVINGS/CURRENT                        | Implemented in code (`POST /api/accounts`, `GET /api/accounts`, `GET /api/accounts/:account_id`, `PATCH /api/accounts/:account_id/status`) with `EMPLOYEE`-only opening/status updates, role-scoped reads, `FOR UPDATE` locking, 16-digit `crypto` account numbers, and transactional `audit_logs`; not runtime-verified against live PostgreSQL                                                                          |
-| Deposits                  | Employee deposits cash into a customer account; deposit fee is 0 EGP                           | Implemented in code: `POST /api/transactions/deposits` (`EMPLOYEE` only, configured deposit fee must be 0, required `Idempotency-Key`, atomic transaction + balance update + balanced journal + audit log); not runtime-verified against live PostgreSQL                                                                                                                                                                                                                                                                                                                                                                                                           |
-| Withdrawals               | Employee withdraws for a customer; withdrawal fee is 10 EGP                                    | Implemented in code: `POST /api/transactions/withdrawals` (`EMPLOYEE` only, configured fee, required `Idempotency-Key`, owner `users FOR SHARE` then account `FOR UPDATE` locking, atomic transaction + balance update + balanced journal + audit log); not runtime-verified against live PostgreSQL                                                                                                                                                                                                                                                                                                                                                                                                           |
-| Internal transfers        | Customer transfers to another internal account; transfer fee is 10 EGP; daily limit 50,000 EGP | Implemented in code: `POST /api/transactions/transfers` (`CUSTOMER` only, `RECIPIENT_AMOUNT`/`TOTAL_DEBIT` modes, configured fee, configured `transaction_limits` daily limit on total debit, required `Idempotency-Key` with audit-log request fingerprint, ascending account locking, atomic balance updates + balanced journal + audit log); not runtime-verified against live PostgreSQL                                                                                                                                                                                                                                                                                                                                                                                                           |
-| Reversals                 | Authorized employee reverses a completed transaction in full, exactly once; original fee refunded via mirrored journal; reversal fee is 0 EGP (no new charge) | Implemented in code: `POST /api/transactions/:transaction_id/reversal` (`EMPLOYEE` only, ADMIN/CUSTOMER forbidden; mandatory `reason` 1–255 chars; required `Idempotency-Key`; only `COMPLETED` DEPOSIT/WITHDRAWAL/TRANSFER; original-row + owner `FOR SHARE` + account `FOR UPDATE` locks in ascending order; affected accounts `ACTIVE`, owners `ACTIVE`+`APPROVED`, sufficient debit-side balance; atomic reversal transaction + mirrored balanced journal + balances + original status `REVERSED` + `TRANSACTION_REVERSED` audit; not runtime-verified against live PostgreSQL) |
-| Beneficiaries             | Customers can save beneficiary accounts for convenience; optional for transfers; no financial transaction | Implemented in code: `POST /api/beneficiaries`, `GET /api/beneficiaries`, `GET /api/beneficiaries/:beneficiary_id`, `PATCH /api/beneficiaries/:beneficiary_id`, `DELETE /api/beneficiaries/:beneficiary_id`; `CUSTOMER` only (`EMPLOYEE`/`ADMIN` forbidden), owner-only get/update/delete, target account must exist and be `ACTIVE`, self-beneficiary and duplicate (409) prevented, only `nickname` updatable; no audit logging; not runtime-verified against live PostgreSQL |
-| Double-entry ledger       | Each completed financial operation should have a balanced journal entry and journal lines      | Implemented in code for deposits/withdrawals/transfers: balanced journal entry + lines validated in the backend before insertion (the DB does not enforce balanced totals); not runtime-verified against live PostgreSQL                                                                                                                                                                                                                                                                                                                                                                                                           |
-| Fees and limits           | Fees and daily limits stored in database tables/reference data                                 | Implemented in code (enforcement): configured fees and the transfer daily limit are read from `fees`/`transaction_limits` inside the financial transaction (missing/invalid configuration fails with `500`); fee/limit admin endpoints are not implemented; not runtime-verified against live PostgreSQL                                                                                                                                                                                                                                                                                                                                                                                                           |
-| Audit and failures        | Audit log and failed-attempt log tables exist                                                  | Partially implemented: customer approval/rejection (`CUSTOMER_APPROVED`/`CUSTOMER_REJECTED`), bank account opening/status updates (`ACCOUNT_OPENED`/`ACCOUNT_FROZEN`/`ACCOUNT_ACTIVATED`/`ACCOUNT_CLOSED`), completed deposits/withdrawals/transfers/reversals (`DEPOSIT_COMPLETED`/`WITHDRAWAL_COMPLETED`/`TRANSFER_COMPLETED`/`TRANSACTION_REVERSED`), and employee management (`EMPLOYEE_CREATED`/`EMPLOYEE_UPDATED`/`EMPLOYEE_SUSPENDED`/`EMPLOYEE_REACTIVATED`, `EMPLOYEES`) write `audit_logs` atomically; beneficiary and other operations are not audited yet; failed-attempt logging not implemented; no audit-log read endpoint implemented |
-| Sessions                  | Session table exists; one active session row per user (`sessions.user_id` is unique)           | Implemented in code: login creates/replaces the single session row; protected requests validate matching JWT + DB session (session/user/token hash/expiry/user status/role); logout conditionally deletes the matching unexpired session and returns `200` idempotently when absent; `sessions.last_activity_at` updates not implemented                                                                                  |
-| Health check              | API liveness endpoint                                                                          | Implemented (`GET /api/health`)                                                                                                                                                                                                                                                                                                                                                                                           |
+## 2. Project Scope
 
-## Actors
+The current backend covers:
 
-- **Customer**: can self-register (`POST /api/auth/register/customer`), log in, view own safe profile (`GET /api/auth/me`), log out, view own bank accounts (`GET /api/accounts`, `GET /api/accounts/:account_id`), and initiate internal transfers from their own account (`POST /api/transactions/transfers`, `CUSTOMER` only, in code / not runtime-verified against live PostgreSQL); can manage own saved beneficiaries (`POST /api/beneficiaries`, `GET /api/beneficiaries`, `GET/PATCH/DELETE /api/beneficiaries/:beneficiary_id`, `CUSTOMER` only, in code); cannot access customer management endpoints or open/modify bank accounts (`403`); employee deposit/withdrawal and beneficiary-management operations by staff are forbidden (`403`).
-- **Employee**: can list/view customers (`GET /api/customers`, `GET /api/customers/:customer_id`), approve/reject `PENDING` customers (`PATCH /api/customers/:customer_id/approval`), open bank accounts (`POST /api/accounts`), list/view all bank accounts (`GET /api/accounts`, `GET /api/accounts/:account_id`), freeze/activate/close bank accounts (`PATCH /api/accounts/:account_id/status`), and process deposits/withdrawals (`POST /api/transactions/deposits`, `POST /api/transactions/withdrawals`, `EMPLOYEE` only) in code (not runtime-verified against live PostgreSQL); transfers and beneficiary management are `CUSTOMER` only; reversals are implemented in API for `EMPLOYEE` only (including reversing one's own processed transaction); for employee management an `EMPLOYEE` may view/update only their own record (self-update limited to `full_name`/`phone`) and cannot create, list, or suspend staff.
-- **Admin**: can list/view customers and list/view all bank accounts (`GET /api/accounts`, `GET /api/accounts/:account_id`); manages employees under Phase 10 (`POST/GET /api/employees`, details/updates for any employee, suspend/reactivate — runtime-verified on a disposable copy); cannot approve/reject customers, open/modify bank accounts, process deposits/withdrawals, reverse transactions, or manage customer beneficiaries (`EMPLOYEE`-only or `CUSTOMER`-only for those); elevated permission matrix for remaining operations (reports/config/audit) is not finalized.
+- Customer registration, authentication, approval, suspension, and reactivation.
+- Bank account opening, reading, freezing, activation, and closure.
+- Employee-processed deposits and withdrawals.
+- Customer-initiated transfers between internal accounts.
+- Transaction history, account statements, and full transaction reversals.
+- Optional saved beneficiaries.
+- Employee and administrator account management.
+- Audit-log inspection and employee activity reporting.
+- Failed login and selected failed financial-attempt logging.
 
-## Database Status
+The project intentionally does not provide every feature of a production bank. Examples of excluded or currently unimplemented capabilities include real payment integrations, card services, ATM services, loans, external transfers, fee/limit administration APIs, journal-entry read APIs, and a general-purpose user-management API.
 
-Verified from live PostgreSQL database `mini_bank_system` on 2026-12-13 (read-only inspection):
+## 3. Current Implementation Status
 
-- 16 base tables, 8 ENUM types, foreign keys, checks, unique constraints/indexes, and triggers present.
-- Reference data present: 2 account types, 4 transaction types, 5 ledger accounts, 4 fee rows, 1 transfer limit row.
-- `users`, `customers`, `employees`, `sessions`, `bank_accounts`, `transactions`, and `journal_entries` currently contain 0 rows.
-- Full schema details: `docs/DATABASE_SCHEMA.md`.
+**Repository HEAD reviewed:** `main`, commit `5319285b9f84b458652ee284a14e8c7d48e92231` (2026-12-18).  
+**Application-source baseline:** `3528cd8172d0d33662db24394c7b91b392f43d9b` (2026-12-17). The HEAD commit reviewed for this documentation pass is a documentation update; the application-source baseline is its parent.
 
-## Known Constraints / Risks
+The current source tree contains the backend modules listed below. Implementation status and verification status are not interchangeable: a route can exist in source without having a successful database-backed runtime test recorded for its latest version.
 
-- No repository migration/DDL/seed source of truth; live DB is the only schema source.
-- `validate_transaction_consistency()` exists but is not attached as a trigger; transaction-shape rules are not DB-enforced.
-- Journal balance (total debit = total credit) is not DB-enforced; backend must enforce it.
-- `updated_at` / session/fee/limit timestamp columns have defaults but no automatic update triggers.
-- `.env.example` uses `DB_NAME=mini_bank_system` (matches the verified live DB name); still confirm `.env` points to the intended database.
-- BIGINT identifiers are used in PostgreSQL; the confirmed backend/JWT decision is to represent them as strings. Implemented in authentication: `TokenPayload` uses `id: string` with `role` and `sid`; the historical JWT `id` as `number` mismatch is resolved.
-- Authentication endpoints and JWT + DB-session validation middleware are implemented in code but not runtime-verified against live PostgreSQL.
-- No automated tests; `npm test` is a stub that exits 1.
+| Feature area | Current state | Verification notes |
+| --- | --- | --- |
+| Authentication and sessions | Customer registration, login, logout, current-user endpoint, JWT verification, and database-session validation are implemented. | Source-verified. Disposable-PostgreSQL runtime verification of every current authentication flow is not recorded. |
+| Customer management | Staff can list/view customers; employees can approve/reject pending customers and suspend/reactivate customer accounts. | Source-verified. Customer suspension had historical runtime verification against a disposable PostgreSQL copy (14 checks); customer listing/review does not have recorded disposable-DB runtime verification. |
+| Bank accounts | Employee-only account opening and status changes; role-scoped account listing/details. | Source-verified. Complete current endpoint set is not recorded as runtime-verified against a disposable database. |
+| Financial transactions | Employee-only deposits/withdrawals, customer-only internal transfers, transaction history/details, and employee-only full reversals. | History/details and reversals have historical disposable-database runtime verification. Deposits, withdrawals, and transfers are implemented in source; complete current runtime verification is not recorded. |
+| Beneficiaries | Customers can create/list/view/update the nickname/delete their own saved beneficiaries. | Source-verified; no disposable-database runtime verification is recorded. Beneficiaries are optional and do not initiate transfers. |
+| Employee management | Admins can create/list employees and admins, view/update employee records within the permission rules, and suspend/reactivate staff. | Historically runtime-verified against a disposable PostgreSQL copy (54 checks recorded for the implementation phase). |
+| Account statements | Read-only account statement with date/type/status filters, pagination, summaries, and running balances. | Historically runtime-verified against a disposable PostgreSQL copy (43 checks recorded). |
+| Audit logs | Selected business writes record audit events atomically; admins can read/filter audit logs. | Audit-log read endpoint historically runtime-verified against a disposable PostgreSQL copy (25 checks recorded). Audit writing is not implemented for every operation. |
+| Employee activity report | Admin-only report based on employee-attributed audit activity. | Implemented in source. No disposable-PostgreSQL runtime pass is recorded. |
+| Failed-attempt logging | Failed logins and selected failed financial business operations are written to `failed_attempts`. | Implemented in source. There is no failed-attempt read API. |
 
-## Technology Stack
+For detailed feature-by-feature evidence, including historical runtime results and known limitations, see `docs/DEVELOPMENT_STATUS.md`. Do not infer that every feature has been tested together or that historical runtime checks were repeated against the latest source.
 
-- **Runtime**: Node.js
-- **Language**: TypeScript (`strict`, `NodeNext`, CommonJS package)
-- **Web framework**: Express 5.3.0
-- **Database**: PostgreSQL 18.4 (verified live DB)
-- **DB driver**: `pg` (raw SQL, `Pool`)
-- **Validation**: Zod
-- **Auth utilities**: `jsonwebtoken` (JWT), `bcrypt`
-- **Security middleware**: `helmet`, `cors`
-- **Dev/build tooling**: `tsx`, `typescript`
-- **Not used / not approved**: Prisma, Drizzle, refresh tokens
+## 4. Main Business Rules
 
-## Project Layout
+The authoritative detailed rules are in `docs/BUSINESS_RULES.md`. The following is a high-level project summary.
+
+### Users and roles
+
+The system has three roles:
+
+- **CUSTOMER**
+- **EMPLOYEE**
+- **ADMIN**
+
+Each user has one role and a corresponding subtype record: customers have a `customers` record; employees and admins have an `employees` record. Related `users` and subtype records must be written atomically.
+
+An ADMIN is also an employee. The first ADMIN is created through a manual database bootstrap; there is no bootstrap endpoint.
+
+### Customer lifecycle
+
+New customers register with `PENDING` approval status. An authenticated EMPLOYEE can approve or reject a pending customer. An EMPLOYEE can also suspend or reactivate a customer.
+
+Customer suspension changes `users.status`, invalidates the customer's current session, and records an audit event. Reactivation does not recreate a session; the customer must log in again. Customer approval status and bank-account status are separate from user suspension status.
+
+### Bank accounts
+
+The account types are `SAVINGS` and `CURRENT`. Account statuses are `ACTIVE`, `FROZEN`, and `CLOSED`.
+
+A customer may have only one non-closed account. Financial operations require an ACTIVE account. An account cannot be closed with a non-zero balance or pending transactions. Only EMPLOYEEs open accounts or change account status; customers can read only their own accounts, while employees and admins can read all accounts.
+
+### Financial operations and fees
+
+The latest recorded reference values are:
+
+| Operation | Configured fee |
+| --- | ---: |
+| Deposit | 0 EGP |
+| Withdrawal | 10 EGP |
+| Transfer | 10 EGP |
+| Reversal | 0 EGP |
+
+The last recorded daily transfer limit is 50,000 EGP. These are values from the recorded database snapshot, not permanent hard-coded guarantees. Financial operations read fee/limit configuration from database reference tables; there are no fee/limit administration endpoints.
+
+Transfers are customer-initiated and support two amount modes:
+
+- `RECIPIENT_AMOUNT`: the customer specifies how much the recipient should receive; the applicable fee is added to the sender's total debit.
+- `TOTAL_DEBIT`: the customer specifies the total amount to debit; the fee is deducted from that amount and the recipient receives the remainder.
+
+A saved beneficiary is optional. A customer may transfer directly using an account number; saved beneficiaries are only a convenience for future transfers.
+
+Deposits and withdrawals are employee-processed. The rules distinguish customer approval and user status: for example, a suspended customer's ACTIVE account may receive an employee-initiated deposit when the customer is APPROVED, while withdrawals require an ACTIVE owner.
+
+### Double-entry accounting
+
+Each completed financial operation must produce a balanced journal entry. The backend validates debit/credit balance; the recorded database schema does not enforce total debit = total credit through an attached trigger. The transaction record, balance changes, journal entry/lines, and applicable audit record must be committed or rolled back atomically.
+
+### Reversals
+
+An EMPLOYEE can reverse a completed deposit, withdrawal, or transfer in full, at most once. The reversal uses a separate reversal transaction and a mirrored journal entry. The original fee is refunded; the configured reversal fee is zero. The detailed eligibility, locking, idempotency, and audit rules are documented in `docs/BUSINESS_RULES.md`.
+
+## 5. Actors and Permissions
+
+This is a high-level summary of the current route permissions. Ownership and business checks are also enforced in the service/repository layers.
+
+| Capability | CUSTOMER | EMPLOYEE | ADMIN |
+| --- | --- | --- | --- |
+| Register a customer account | Yes | No | No |
+| Read own profile | Yes | Yes (self) | Yes |
+| List/view customers | No | Yes | Yes |
+| Approve/reject customer applications | No | Yes | No |
+| Suspend/reactivate customers | No | Yes | No |
+| Open bank accounts | No | Yes | No |
+| Read bank accounts | Own accounts | All accounts | All accounts |
+| Freeze/activate/close bank accounts | No | Yes | No |
+| Deposit/withdraw | No | Yes | No |
+| Initiate internal transfers | Yes | No | No |
+| Read transaction history/details | Own accessible transactions | Yes | Yes |
+| Read account statements | Own accounts | All accounts | All accounts |
+| Manage saved beneficiaries | Own only | No | No |
+| Create/list/manage employee accounts | No | No | Yes, subject to self/field restrictions |
+| Read audit logs | No | No | Yes |
+| Read employee activity report | No | No | Yes |
+| Reverse completed financial transactions | No | Yes | No |
+
+Employee self-service is limited to viewing and updating their own employee record fields permitted by the API. ADMIN employee-management permissions include creation/listing and management of employee records, subject to protected fields and last-active-admin rules.
+
+## 6. API Surface
+
+All routes are mounted under `/api`.
+
+| Method | Endpoint | Access |
+| --- | --- | --- |
+| GET | `/api/health` | Public |
+| POST | `/api/auth/register/customer` | Public |
+| POST | `/api/auth/login` | Public |
+| POST | `/api/auth/logout` | Valid bearer token; idempotent when its session is already absent |
+| GET | `/api/auth/me` | Authenticated user |
+| GET | `/api/customers` | EMPLOYEE, ADMIN |
+| GET | `/api/customers/:customer_id` | EMPLOYEE, ADMIN |
+| PATCH | `/api/customers/:customer_id/approval` | EMPLOYEE |
+| PATCH | `/api/customers/:customer_id/status` | EMPLOYEE |
+| POST | `/api/accounts` | EMPLOYEE |
+| GET | `/api/accounts` | CUSTOMER (own accounts), EMPLOYEE, ADMIN |
+| GET | `/api/accounts/:account_id` | CUSTOMER (own account), EMPLOYEE, ADMIN |
+| PATCH | `/api/accounts/:account_id/status` | EMPLOYEE |
+| GET | `/api/accounts/:account_id/statement` | CUSTOMER (own account), EMPLOYEE, ADMIN |
+| POST | `/api/transactions/deposits` | EMPLOYEE |
+| POST | `/api/transactions/withdrawals` | EMPLOYEE |
+| POST | `/api/transactions/transfers` | CUSTOMER |
+| POST | `/api/transactions/:transaction_id/reversal` | EMPLOYEE |
+| GET | `/api/transactions` | CUSTOMER (own transactions), EMPLOYEE, ADMIN |
+| GET | `/api/transactions/:transaction_id` | CUSTOMER (accessible transactions), EMPLOYEE, ADMIN |
+| POST | `/api/beneficiaries` | CUSTOMER |
+| GET | `/api/beneficiaries` | CUSTOMER |
+| GET | `/api/beneficiaries/:beneficiary_id` | CUSTOMER (owner only) |
+| PATCH | `/api/beneficiaries/:beneficiary_id` | CUSTOMER (owner only) |
+| DELETE | `/api/beneficiaries/:beneficiary_id` | CUSTOMER (owner only) |
+| POST | `/api/employees` | ADMIN |
+| GET | `/api/employees` | ADMIN |
+| GET | `/api/employees/:employee_id` | EMPLOYEE (self), ADMIN |
+| PATCH | `/api/employees/:employee_id` | EMPLOYEE (self, restricted fields), ADMIN |
+| PATCH | `/api/employees/:employee_id/status` | ADMIN |
+| GET | `/api/audit-logs` | ADMIN |
+| GET | `/api/reports/employee-activity` | ADMIN |
+
+## 7. Database Status and Constraints
+
+The database schema is the source of truth for table structure and relational constraints.
+
+The last recorded read-only schema inspection was performed on **2026-12-13** against PostgreSQL 18.4, database `mini_bank_system`. The project documentation records 16 tables and 8 ENUM types, along with foreign keys, checks, unique constraints/indexes, and triggers. See `docs/DATABASE_SCHEMA.md` for the dated schema snapshot.
+
+Row counts and live business data are intentionally not repeated here: they can change and the historical row-count snapshot in older documentation should not be treated as current.
+
+Important database constraints and limitations:
+
+- The repository does not contain a reproducible migration/DDL/seed workflow. The database must already exist before the API can connect.
+- `validate_transaction_consistency()` exists in the recorded schema but is not attached to a trigger.
+- The recorded database schema does not itself enforce total debit = total credit for journal entries; the backend must validate it.
+- Several timestamp columns have defaults but no automatic update triggers; backend code must set update timestamps where required.
+- PostgreSQL `BIGINT` identifiers must remain strings in TypeScript and JWT payloads to avoid JavaScript integer precision loss.
+- Do not modify the schema or live database without explicit approval.
+
+## 8. Technology Stack
+
+| Component | Technology |
+| --- | --- |
+| Runtime | Node.js |
+| Language | TypeScript (`strict`, `NodeNext`) |
+| Package module type | CommonJS |
+| HTTP framework | Express 5 |
+| Database | PostgreSQL 18.4 (last recorded schema inspection) |
+| Database driver | `pg` with parameterized raw SQL |
+| Validation | Zod |
+| Authentication | JWT (`jsonwebtoken`) and bcrypt |
+| Security middleware | Helmet and CORS |
+| Development runner | `tsx` |
+| Build | TypeScript compiler |
+
+No ORM is used or approved: do not introduce Prisma or Drizzle. No refresh-token flow is currently approved.
+
+## 9. Project Structure
 
 ```text
 src/
@@ -90,43 +224,110 @@ src/
   repositories/
   routes/
   services/
-  types/
   utils/
   validators/
+tests/
+  integration/
+  unit/
 docs/
 ```
 
-Notes:
+The backend follows a layered request flow:
 
-- `src/dtos/` and `src/interfaces/` currently exist alongside the approved layered folders.
-- `src/types/` exists but is currently empty.
-- `src/middlewares/global-error-handler.ts` is the active error handler; `src/middlewares/error.middleware.ts` is an empty placeholder.
+```text
+routes -> controllers -> services -> repositories -> PostgreSQL
+```
 
-## How to Run (development)
+- `routes`: endpoint registration and middleware.
+- `controllers`: HTTP request/response handling.
+- `services`: business rules and orchestration.
+- `repositories`: parameterized SQL, database transactions, and row locking.
+- `validators`: Zod request validation.
+- `middlewares`: authentication, authorization, validation, not-found handling, and global error handling.
+- `config`: environment parsing and database pool lifecycle.
+- `tests`: root-level/unit tests and database-backed integration test files.
+- `docs`: project scope, schema, business rules, architecture, API contracts, status, and planning.
+
+## 10. Local Development
+
+### Prerequisites
+
+- Node.js and npm.
+- PostgreSQL with the project database/schema already provisioned.
+- A configured `.env` file.
+
+The repository does not create the schema automatically. Copy `.env.example` to `.env` and provide local database credentials and a strong `JWT_SECRET` (at least 32 characters). `DATABASE_URL`, when supplied, takes precedence over the individual `DB_*` settings.
+
+### Install and run
 
 ```bash
 npm install
 npm run dev
 ```
 
-- Requires a reachable PostgreSQL instance and valid `.env` values (`.env.example` is a template only).
-- The server connects to the database before listening.
-- Default URL: `http://localhost:3000` (or configured `PORT`).
-- Health check: `GET /api/health`.
+The development script runs `src/server.ts` through `tsx watch`. The server connects to PostgreSQL before it starts listening. The default port is `3000`, unless `PORT` is configured.
 
-## Documentation Index
+The health endpoint is:
 
-| Document                          | Content                                 |
-| --------------------------------- | --------------------------------------- |
-| `AGENTS.md`                       | Agent guardrails and working rules      |
-| `docs/MASTER_CONTEXT.md`          | Quick project summary and reading order |
-| `docs/PROJECT_CONTEXT.md`         | This file                               |
-| `docs/DATABASE_SCHEMA.md`         | Verified live PostgreSQL schema         |
-| `docs/BUSINESS_RULES.md`          | Business rules to enforce in backend    |
-| `docs/ARCHITECTURE.md`            | Approved layered architecture           |
-| `docs/CODING_STANDARDS.md`        | Coding conventions                      |
-| `docs/DECISIONS.md`               | Approved and pending decisions          |
-| `docs/DEVELOPMENT_PLAN.md`        | Plan and pending work                   |
-| `docs/DEVELOPMENT_STATUS.md`      | Current implementation status           |
-| `docs/CHANGELOG.md`               | Recorded changes                        |
-| `docs/Database Documentation.txt` | Original design-oriented DB document    |
+```text
+GET http://localhost:3000/api/health
+```
+
+Build and run the compiled server:
+
+```bash
+npm run build
+npm start
+```
+
+### Tests
+
+The repository has automated test scripts:
+
+```bash
+npm test
+npm run test:integration
+```
+
+- `npm test` runs root-level test files and `tests/unit/*.test.ts`.
+- `npm run test:integration` runs `tests/integration/*.test.ts` sequentially.
+- `tests/setup-env.ts` sets `NODE_ENV=test` and `DB_NAME=mini_bank_system_test` before application modules load.
+- `src/config/env-schema.ts` has a fail-closed guard: test mode is rejected unless the effective database name is exactly `mini_bank_system_test`.
+- Integration tests require a separately provisioned disposable `mini_bank_system_test` database created from the approved schema. The repository does not currently provide a repeatable schema-provisioning script.
+
+**Never run integration tests against the live development database `mini_bank_system`.** Do not bypass or weaken the test-database guard.
+
+Test files and historical test results are not proof that the latest full suite has passed. Record the exact command and result whenever tests are executed.
+
+## 11. Known Gaps
+
+- There is no general-purpose user-management API; the `src/controllers/users.controller.ts`, `src/services/users.service.ts`, and `src/repositories/users.repository.ts` files are empty placeholders, and no users router is mounted.
+- There are no fee or transaction-limit administration endpoints.
+- There is no journal-entry read API.
+- Failed-attempt records can be written, but there is no failed-attempt read/list API.
+- Only the employee-activity report is implemented; other report types are not available.
+- Authenticated requests do not update `sessions.last_activity_at`.
+- Employee hard deletion, role changes, password change/reset, and employee email/`employee_number` updates do not have endpoints.
+- The first ADMIN account still requires a manual database bootstrap.
+- API success/error response conventions are not fully uniform: the health endpoint returns `{ success, message }`, feature successes use `{ status: "success", data }`, and errors have their own status/message formats.
+- There is no repeatable database migration/seed/bootstrap workflow or CI/lint/format pipeline in the repository.
+
+## 12. Documentation Index
+
+| Document | Primary purpose |
+| --- | --- |
+| `README.md` | Short project introduction, implemented features, and setup overview |
+| `AGENTS.md` | Mandatory rules and guardrails for AI coding agents |
+| `docs/MASTER_CONTEXT.md` | Agent-first project snapshot, decisions, safety rules, and documentation reading order |
+| `docs/PROJECT_CONTEXT.md` | Human-readable project purpose, scope, features, roles, API surface, and local development |
+| `docs/DATABASE_SCHEMA.md` | Dated PostgreSQL schema snapshot (last directly verified 2026-12-13) |
+| `docs/Database Documentation.txt` | Original database design/documentation reference |
+| `docs/BUSINESS_RULES.md` | Authoritative business rules |
+| `docs/ARCHITECTURE.md` | Layered architecture and module responsibilities |
+| `docs/API_ENDPOINTS.md` | Endpoint inventory and implementation status |
+| `docs/API_CONTRACT.md` | API request/response and behavior contracts |
+| `docs/CODING_STANDARDS.md` | Coding conventions |
+| `docs/DECISIONS.md` | Approved and pending technical/business decisions |
+| `docs/DEVELOPMENT_PLAN.md` | Development roadmap and pending work |
+| `docs/DEVELOPMENT_STATUS.md` | Feature implementation and verification history |
+| `docs/CHANGELOG.md` | Recorded project changes |
