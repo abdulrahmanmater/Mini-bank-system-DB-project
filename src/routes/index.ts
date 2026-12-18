@@ -7,6 +7,7 @@ import accountsRoutes from "./accounts.routes";
 import beneficiariesRoutes from "./beneficiaries.routes";
 import customersRoutes from "./customers.routes";
 import employeesRoutes from "./employees.routes";
+import failedAttemptsRoutes from "./failed-attempts.routes";
 import feesRoutes from "./fees.routes";
 import journalEntriesRoutes from "./journal-entries.routes";
 import reportsRoutes from "./reports.routes";
@@ -27,6 +28,7 @@ router.use("/reports", reportsRoutes);
 router.use("/beneficiaries", beneficiariesRoutes);
 router.use("/customers", customersRoutes);
 router.use("/employees", employeesRoutes);
+router.use("/failed-attempts", failedAttemptsRoutes);
 router.use("/transaction-limits", transactionLimitsRoutes);
 router.use("/transactions", transactionsRoutes);
 
