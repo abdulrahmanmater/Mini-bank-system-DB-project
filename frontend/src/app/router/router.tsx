@@ -1,14 +1,94 @@
 import { Suspense } from "react"
-import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom"
+import {
+  BrowserRouter,
+  Navigate,
+  Route,
+  Routes,
+} from "react-router-dom"
+import { useAuth } from "../../hooks/useAuth"
+import { CustomerLayout } from "../../layouts/CustomerLayout"
 import { Login } from "../../pages/auth/Login"
 import { Register } from "../../pages/auth/Register"
+import { CustomerDashboard } from "../../pages/customer/Dashboard"
+import { Accounts } from "../../pages/customer/Accounts"
+import { AccountDetails } from "../../pages/customer/AccountDetails"
+import { AccountStatement } from "../../pages/customer/AccountStatement"
+import { Transactions } from "../../pages/customer/Transactions"
+import { TransactionDetails } from "../../pages/customer/TransactionDetails"
+
+function Forbidden() {
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-gray-50 px-4">
+      <div className="text-center">
+        <h2 className="text-2xl font-bold text-foreground">Forbidden</h2>
+        <p className="text-muted-foreground mt-2">
+          You do not have permission to access this page.
+        </p>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Renders children only when the user is authenticated with one of the allowed
+ * roles. Unauthenticated users are redirected to /login. Authenticated users
+ * lacking the required role see a forbidden page.
+ */
+function RequireRole({
+  allowedRoles,
+  children,
+}: {
+  allowedRoles: string[]
+  children: React.ReactNode
+}) {
+  const { user, loading, isAuthenticated } = useAuth()
+
+  if (loading) {
+    return null
+  }
+
+  if (!isAuthenticated || !user) {
+    return <Navigate to="/login" replace />
+  }
+
+  if (!allowedRoles.includes(user.role)) {
+    return <Forbidden />
+  }
+
+  return <>{children}</>
+}
 
 export function Router() {
+  const { user } = useAuth()
+
   return (
     <BrowserRouter>
       <Routes>
         <Route path="/login" element={<Login />} />
         <Route path="/register" element={<Register />} />
+
+        <Route
+          path="/customer"
+          element={
+            <RequireRole allowedRoles={["CUSTOMER"]}>
+              <CustomerLayout user={user ?? null} />
+            </RequireRole>
+          }
+        >
+          <Route index element={<CustomerDashboard />} />
+          <Route path="dashboard" element={<CustomerDashboard />} />
+          <Route path="accounts" element={<Accounts />} />
+          <Route path="accounts/:account_id" element={<AccountDetails />} />
+          <Route
+            path="accounts/:account_id/statement"
+            element={<AccountStatement />}
+          />
+          <Route path="transactions" element={<Transactions />} />
+          <Route
+            path="transactions/:transaction_id"
+            element={<TransactionDetails />}
+          />
+        </Route>
 
         <Route path="/" element={<Navigate to="/login" replace />} />
         <Route path="*" element={<Navigate to="/login" replace />} />
