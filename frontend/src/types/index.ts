@@ -162,3 +162,63 @@ export interface StatementResponse {
   items: StatementItem[]
   pagination: StatementPagination
 }
+
+/* ---- Transfers ---- */
+
+export type TransferAmountMode = "RECIPIENT_AMOUNT" | "TOTAL_DEBIT"
+
+export interface TransferRequest {
+  source_account_id: string
+  destination_account_id: string
+  amount: string
+  amount_mode: TransferAmountMode
+  description?: string
+}
+
+export interface TransferResponse {
+  transaction: Transaction
+}
+
+/* ---- Fees ---- */
+
+export interface Fee {
+  fee_id: string
+  transaction_type_id: string
+  transaction_type: string
+  fee_amount: string
+}
+
+export interface FeeResponse {
+  fees: Fee[]
+}
+
+/* ---- Beneficiaries ---- */
+
+export interface Beneficiary {
+  beneficiary_id: string
+  customer_id: string
+  beneficiary_account_id: string
+  beneficiary_account_number: string
+  nickname: string | null
+  created_at: string
+}
+
+export interface BeneficiaryDetails extends Beneficiary {
+  beneficiary_customer_id: string
+  beneficiary_customer_name: string
+}
+
+export interface BeneficiaryListResponse extends PaginatedResponse<Beneficiary> {}
+
+export interface BeneficiaryResponse {
+  beneficiary: BeneficiaryDetails
+}
+
+export interface CreateBeneficiaryRequest {
+  beneficiary_account_id: string
+  nickname?: string
+}
+
+export interface UpdateBeneficiaryRequest {
+  nickname: string | null
+}

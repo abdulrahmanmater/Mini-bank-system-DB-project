@@ -13,5 +13,13 @@ export const API_PATHS = {
   transactions: {
     list: "/transactions",
     byId: (transactionId: string) => `/transactions/${transactionId}`,
+    transfer: "/transactions/transfers",
+  },
+  beneficiaries: {
+    list: "/beneficiaries",
+    byId: (beneficiaryId: string) => `/beneficiaries/${beneficiaryId}`,
+  },
+  fees: {
+    list: "/fees",
   },
 } as const

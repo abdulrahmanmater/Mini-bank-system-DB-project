@@ -175,6 +175,16 @@ Added two read-only journal entries endpoints against the existing frozen schema
 
 Added focused unit tests (`tests/journal-entries.test.ts`) covering ADMIN authorization, CUSTOMER/EMPLOYEE/forbidden and unauthenticated rejection, pagination, filters, entries with multiple journal lines, debit/credit aggregation, decimal-string monetary values, BIGINT string identifiers, missing journal entry behavior, and empty results. Tests mock the database pool; they are not disposable-database integration tests (no PostgreSQL test database was available in this environment). `npm test` (116 passing), `npx tsc --noEmit`, and `npm run build` pass. No database schema or data was changed.
 
+## 2026-12-18 — Read-only failed attempts API
+
+Added a read-only failed attempts endpoint against the existing frozen schema (no schema, DDL, trigger, or reference-data changes; no changes to failed-attempt recording logic):
+
+- `GET /api/failed-attempts` — `ADMIN` only. Paginated failed-attempt explorer supporting optional `attempt_type` (`LOGIN`|`FINANCIAL_TRANSACTION`), `user_id` (positive BIGINT string), `transaction_type` (`DEPOSIT`|`WITHDRAWAL`|`TRANSFER`|`REVERSAL`), `account_id` (positive BIGINT string), `from`, `to` (ISO 8601 datetimes with offset, `from <= to`), `page`, `page_size`, and `order` (`asc`|`desc`). Each item includes `failed_attempt_id`, `user_id` (nullable), `user_name` (nullable), `user_email` (nullable), `attempt_type`, `transaction_type` (nullable), `account_id` (nullable), `attempted_amount` (nullable), `failure_reason`, `ip_address` (nullable), and `created_at`.
+
+LOGIN records with no associated user return `null` for `user_id`, `user_name`, and `user_email`; no attempted email is stored or exposed. The count query uses exactly the same filtering conditions as the list query. Monetary values are decimal strings; BIGINT IDs are strings; nullable values are preserved as `null`. Endpoint performs no writes, row locks, or explicit transactions and exposes no attempted email, password hash, session data, JWT, or idempotency information. No create, update, or delete operations were added.
+
+Added focused unit tests (`tests/failed-attempts.test.ts`) covering ADMIN authorization, CUSTOMER/EMPLOYEE/forbidden and unauthenticated rejection, LOGIN records with NULL user IDs, LOGIN records associated with existing users, FINANCIAL_TRANSACTION records, nullable transaction/account/amount fields, all supported filters and combined filters, pagination, ordering, decimal-string monetary values, BIGINT string identifiers, and empty results. Tests mock the database pool; they are not disposable-database integration tests (no PostgreSQL test database was available in this environment). `npm test` (127 passing), `npx tsc --noEmit`, and `npm run build` pass. No database schema or data was changed. The recording logic in `src/repositories/failed-attempts.repository.ts` is unchanged.
+
 ---
 
 ## Database Change Summary

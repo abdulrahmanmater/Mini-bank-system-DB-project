@@ -1,7 +1,12 @@
-import { get } from "./api-client"
+import { get, post } from "./api-client"
 import { API_PATHS } from "./endpoints"
 import { buildQueryString } from "./query"
-import type { TransactionListResponse, TransactionDetails } from "../types"
+import type {
+  TransferRequest,
+  TransferResponse,
+  TransactionListResponse,
+  TransactionDetails,
+} from "../types"
 
 export interface ListTransactionsParams {
   account_id?: string
@@ -28,4 +33,9 @@ export const transactionsService = {
     get<{ transaction: TransactionDetails }>(
       API_PATHS.transactions.byId(transactionId),
     ),
+
+  transfer: (body: TransferRequest, idempotencyKey: string) =>
+    post<TransferResponse>(API_PATHS.transactions.transfer, body, {
+      headers: { "Idempotency-Key": idempotencyKey },
+    }),
 }

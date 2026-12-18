@@ -7,6 +7,7 @@ import {
 } from "react-router-dom"
 import { useAuth } from "../../hooks/useAuth"
 import { CustomerLayout } from "../../layouts/CustomerLayout"
+import { AdminLayout } from "../../layouts/AdminLayout"
 import { Login } from "../../pages/auth/Login"
 import { Register } from "../../pages/auth/Register"
 import { CustomerDashboard } from "../../pages/customer/Dashboard"
@@ -15,6 +16,9 @@ import { AccountDetails } from "../../pages/customer/AccountDetails"
 import { AccountStatement } from "../../pages/customer/AccountStatement"
 import { Transactions } from "../../pages/customer/Transactions"
 import { TransactionDetails } from "../../pages/customer/TransactionDetails"
+import { Transfers } from "../../pages/customer/Transfers"
+import { Beneficiaries } from "../../pages/customer/Beneficiaries"
+import { AdminDashboard } from "../../pages/admin/Dashboard"
 
 function Forbidden() {
   return (
@@ -88,6 +92,20 @@ export function Router() {
             path="transactions/:transaction_id"
             element={<TransactionDetails />}
           />
+          <Route path="transfers" element={<Transfers />} />
+          <Route path="beneficiaries" element={<Beneficiaries />} />
+        </Route>
+
+        <Route
+          path="/admin"
+          element={
+            <RequireRole allowedRoles={["ADMIN"]}>
+              <AdminLayout user={user ?? null} />
+            </RequireRole>
+          }
+        >
+          <Route index element={<AdminDashboard />} />
+          <Route path="dashboard" element={<AdminDashboard />} />
         </Route>
 
         <Route path="/" element={<Navigate to="/login" replace />} />

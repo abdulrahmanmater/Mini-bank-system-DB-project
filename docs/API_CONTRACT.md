@@ -752,6 +752,15 @@ Optional query parameters: `employee_id` (positive BIGINT string), `page` (defau
 - **Rules:** Returns the journal entry header with related transaction information, plus every journal entry line belonging to the entry, joined to `ledger_accounts` for account code/name/category. Lines are ordered by `journal_entry_line_id`. No line is dropped or modified; debit and credit totals are reported as stored and are not asserted to balance in the read layer. Monetary values are decimal strings; BIGINT IDs are strings. Read-only; no writes, row locks, or explicit transaction. No idempotency or other internal implementation details are exposed.
 - **Database impact:** Read-only queries over `journal_entries`, `transactions`, `transaction_types`, `journal_entry_lines`, and `ledger_accounts`; no writes, locks, or explicit transaction.
 
+### C-35 — GET `/api/failed-attempts`
+
+- **Status:** Implemented; read-only security/operations read model; `ADMIN` only (`CUSTOMER` and `EMPLOYEE` are forbidden).
+- **Request:** No request body. Optional query parameters: `attempt_type` (`LOGIN`|`FINANCIAL_TRANSACTION`), `user_id` (positive BIGINT string), `transaction_type` (`DEPOSIT`|`WITHDRAWAL`|`TRANSFER`|`REVERSAL`), `account_id` (positive BIGINT string), `from` and `to` ISO 8601 datetimes with timezone offset (`from <= to`), `page` (default `1`), `page_size` (default `20`, max `100`), and `order` (`asc`|`desc`, default `desc`).
+- **Success:** `200`, `{ "status": "success", "data": { "items": [ ... ], "pagination": { "page", "page_size", "total_items", "total_pages" } } }`. Each item includes `failed_attempt_id` (decimal string), `user_id` (decimal string or `null`), `user_name` (string or `null`), `user_email` (string or `null`), `attempt_type`, `transaction_type` (string or `null`), `account_id` (decimal string or `null`), `attempted_amount` (decimal string or `null`), `failure_reason`, `ip_address` (string or `null`), and `created_at`.
+- **Errors:** `400` invalid query; `401` missing/invalid/expired JWT or DB session; `403` non-`ADMIN` role or suspended caller; `500` unexpected failure.
+- **Rules:** Returns records from `failed_attempts`, joined with `users` (LEFT JOIN, because `user_id` can be NULL) for `user_name`/`user_email`, and with `transaction_types` (LEFT JOIN) for `transaction_type`. LOGIN records with no associated user return `null` for `user_id`, `user_name`, and `user_email`; no attempted email is stored or exposed. The count query uses exactly the same filtering conditions as the list query. Monetary values are decimal strings; BIGINT IDs are strings; nullable values are preserved as `null`. Read-only; no writes, row locks, or explicit transaction. No attempted email, password hash, session data, JWT, or idempotency information is exposed.
+- **Database impact:** Read-only queries over `failed_attempts`, `users`, and `transaction_types`; no writes, locks, or explicit transaction.
+
 ---
 
 ## 4. Audit and failed-attempt behavior
@@ -861,6 +870,7 @@ Status/message examples are representative. Exact business conflict messages are
 | Employees | `src/routes/employees.routes.ts`, `src/controllers/employees.controller.ts`, `src/services/employees.service.ts`, `src/validators/employees.validator.ts` |
 | Audit logs | `src/routes/audit-logs.routes.ts`, `src/controllers/audit-logs.controller.ts`, `src/services/audit-logs.service.ts`, `src/validators/audit-logs.validator.ts` |
 | Journal entries | `src/routes/journal-entries.routes.ts`, `src/controllers/journal-entries.controller.ts`, `src/services/journal-entries.service.ts`, `src/repositories/journal-entries.repository.ts`, `src/validators/journal-entries.validator.ts` |
+| Failed attempts | `src/routes/failed-attempts.routes.ts`, `src/controllers/failed-attempts.controller.ts`, `src/services/failed-attempts.service.ts`, `src/repositories/failed-attempts.repository.ts`, `src/validators/failed-attempts.validator.ts` |
 | Employee activity report | `src/routes/reports.routes.ts`, `src/controllers/reports.controller.ts`, `src/services/reports.service.ts`, `src/validators/reports.validator.ts` |
 | Validation and errors | `src/middlewares/validate.middleware.ts`, `src/middlewares/global-error-handler.ts`, `src/middlewares/not-found.middleware.ts` |
 | Test isolation and runtime status | `tests/setup-env.ts`, `src/config/env-schema.ts`, `package.json`, `docs/DEVELOPMENT_STATUS.md` |
