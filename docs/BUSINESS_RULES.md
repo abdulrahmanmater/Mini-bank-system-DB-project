@@ -245,7 +245,7 @@ Current reference values:
 - Current daily transfer limit: `50,000.00 EGP`.
 - Fees and limits are read from database reference tables by the transaction implementation.
 - These are current configured values, not immutable hard-coded promises.
-- There are currently no backend endpoints to manage fees or transaction limits.
+- Read-only endpoints expose configured fees (`GET /api/fees`) and transaction limits (`GET /api/transaction-limits`) to authenticated CUSTOMER, EMPLOYEE, and ADMIN callers; there are no backend endpoints to manage (create/update/delete) fees or transaction limits.
 - Missing or invalid required fee/limit configuration causes the operation to fail rather than silently inventing a default.
 
 ## 12. Double-Entry Accounting
@@ -341,7 +341,7 @@ Notes:
 
 Do not invent behavior for features that lack an approved rule or implementation.
 
-1. **Fee/limit administration:** no API workflow currently exists to read/manage fee and transaction-limit configuration as an administrative feature. Transaction code reads configured database values.
+1. **Fee/limit administration:** read-only endpoints expose configured fees and transaction limits (`GET /api/fees`, `GET /api/transaction-limits`), but no API workflow currently exists to manage (create/update/delete) fee and transaction-limit configuration as an administrative feature. Transaction code reads configured database values.
 2. **Additional approval workflows:** beyond customer onboarding/review and the defined reversal process, no general maker-checker or second-approval workflow is implemented.
 3. **Customer-facing profile access:** there is no dedicated customer-details `/me` endpoint under `/api/customers`; use the existing auth identity endpoint rather than assuming one exists.
 4. **Other audit coverage:** beneficiary operations and other unlisted operations do not currently create audit records. Do not assume every read or write is audited.

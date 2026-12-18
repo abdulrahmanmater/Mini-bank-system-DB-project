@@ -152,6 +152,29 @@ Implemented the main authentication flow and its supporting layers:
 - Added a fail-closed environment guard: when `NODE_ENV=test`, the effective database name must be exactly `mini_bank_system_test`, including when the connection is supplied through `DATABASE_URL`.
 - The recorded unit-test run reported **65 passing tests**. This is separate from the disposable-database integration results recorded above; it does not establish that every integration test currently passes.
 
+## 2026-12-18 — Read-only reference data endpoints
+
+Added three read-only reference data endpoints against the existing frozen schema (no schema, DDL, trigger, or reference-data changes):
+
+- `GET /api/account-types` — `EMPLOYEE` only. Returns all account types (`account_type_id`, `name`, `description`); IDs are decimal strings.
+- `GET /api/fees` — `CUSTOMER`, `EMPLOYEE`, and `ADMIN`. Returns configured fees with transaction type information and `fee_amount` as a decimal string.
+- `GET /api/transaction-limits` — `CUSTOMER`, `EMPLOYEE`, and `ADMIN`. Returns configured transaction limits with transaction type information and `daily_limit` as a decimal string.
+
+Each endpoint follows the layered route/controller/service/repository/validator pattern, returns the `{ "status": "success", "data": {...} }` envelope, and performs no writes, row locks, or explicit transactions. No create, update, or delete operations were added for these reference tables. Financial transaction calculations and validation were not modified.
+
+Added focused unit tests (`tests/account-types.test.ts`, `tests/fees.test.ts`, `tests/transaction-limits.test.ts`) covering authorization (`authorize` role behavior), repository mapping, response envelope shape, IDs as strings, and decimal-string monetary values. Tests mock the database pool; they are not disposable-database integration tests. `npm test` (97 passing), `npx tsc --noEmit`, and `npm run build` pass. No database schema or data was changed.
+
+## 2026-12-18 — Read-only journal entries API
+
+Added two read-only journal entries endpoints against the existing frozen schema (no schema, DDL, trigger, or reference-data changes; no financial transaction execution or accounting calculation changes):
+
+- `GET /api/journal-entries` — `ADMIN` only. Paginated journal-entry explorer supporting optional `transaction_id`, `transaction_type` (`DEPOSIT`|`WITHDRAWAL`|`TRANSFER`|`REVERSAL`), `from`, `to`, `page`, `page_size`, and `order`. Each item includes `journal_entry_id`, `transaction_id`, `transaction_type`, `transaction_status`, `transaction_amount`, `fee_amount`, `description`, `entry_date`, `total_debit`, `total_credit`, and `line_count`.
+- `GET /api/journal-entries/:journal_entry_id` — `ADMIN` only. Returns the journal entry header with related transaction information plus every journal entry line joined to `ledger_accounts`. Missing entry returns `404`.
+
+`total_debit`/`total_credit` are computed with SQL aggregation (`SUM`) over `journal_entry_lines` grouped by `journal_entry_id`; a `LEFT JOIN` on the aggregated lines avoids duplicating journal entries when an entry has multiple lines. `line_count` is `COUNT(*)` over the entry's lines. Monetary values are decimal strings; BIGINT IDs are strings. Endpoints perform no writes, row locks, or explicit transactions and expose no idempotency or other internal implementation details. No create, update, or delete operations were added for journal entries or lines.
+
+Added focused unit tests (`tests/journal-entries.test.ts`) covering ADMIN authorization, CUSTOMER/EMPLOYEE/forbidden and unauthenticated rejection, pagination, filters, entries with multiple journal lines, debit/credit aggregation, decimal-string monetary values, BIGINT string identifiers, missing journal entry behavior, and empty results. Tests mock the database pool; they are not disposable-database integration tests (no PostgreSQL test database was available in this environment). `npm test` (116 passing), `npx tsc --noEmit`, and `npm run build` pass. No database schema or data was changed.
+
 ---
 
 ## Database Change Summary

@@ -20,7 +20,7 @@ The project is a university database-focused Mini Banking System with a demonstr
 
 The backend is beyond the original scaffold and core banking slices. Current source includes authentication, customer and employee management, bank accounts, financial transactions, statements, beneficiaries, audit-log reading, employee-activity reporting, and failed-attempt recording. The old description of Phase 10 as the current implementation phase is historical and must not be used as the current roadmap summary.
 
-### Implemented API inventory (32 method/path pairs)
+### Implemented API inventory (35 method/path pairs)
 
 | Area | Implemented endpoints |
 |---|---|
@@ -33,6 +33,7 @@ The backend is beyond the original scaffold and core banking slices. Current sou
 | Employees | `POST /api/employees`, `GET /api/employees`, `GET /api/employees/:employee_id`, `PATCH /api/employees/:employee_id`, `PATCH /api/employees/:employee_id/status` |
 | Audit logs | `GET /api/audit-logs` |
 | Reports | `GET /api/reports/employee-activity` |
+| Reference data | `GET /api/account-types`, `GET /api/fees`, `GET /api/transaction-limits` |
 
 The endpoint inventory is derived from `src/app.ts` and the routers mounted by `src/routes/index.ts`. It does not imply equal runtime-test coverage for every endpoint.
 
@@ -50,6 +51,7 @@ The endpoint inventory is derived from `src/app.ts` and the routers mounted by `
 - **Audit logs:** successful customer approval/status changes, account opening/status changes, completed financial transactions/reversals, and employee management operations write audit entries. `GET /api/audit-logs` is ADMIN-only.
 - **Employee activity report:** `GET /api/reports/employee-activity` is ADMIN-only and requires a valid time range.
 - **Failed attempts:** invalid login credentials and qualifying financial business failures are recorded in `failed_attempts`. Logging is best-effort and does not mask the original failure. No failed-attempt read endpoint exists.
+- **Reference data:** read-only `GET /api/account-types` (`EMPLOYEE` only), `GET /api/fees`, and `GET /api/transaction-limits` (`CUSTOMER`, `EMPLOYEE`, `ADMIN`) expose configured account types, fees, and transaction limits. IDs are strings and monetary values are decimal strings. No create/update/delete operations are provided.
 
 ### 3.2 Historical disposable-database verification
 

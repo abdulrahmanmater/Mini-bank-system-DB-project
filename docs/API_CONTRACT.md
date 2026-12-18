@@ -707,6 +707,51 @@ Optional query parameters: `employee_id` (positive BIGINT string), `page` (defau
 - **Rules:** One result row per employee, including employees with zero activity. Activity is attributed through `audit_logs.user_id = employees.user_id`. The report counts the 15 employee-initiated audit actions and excludes customer-initiated transfers and rows with a null actor. Employees are not filtered by current ACTIVE/SUSPENDED status. The time interval is half-open: `created_at >= from AND created_at < to`. Count and page queries run separately without a shared transaction snapshot.
 - **Database impact:** Read-only aggregation over `employees`, `users`, and `audit_logs`.
 
+### C-30 — GET `/api/account-types`
+
+- **Status:** Implemented; read-only reference data; `EMPLOYEE` only (`CUSTOMER` and `ADMIN` are forbidden).
+- **Request:** No path parameters, query parameters, or request body. Requires a valid Bearer token authenticated through the `auth` middleware.
+- **Success:** `200`, `{ "status": "success", "data": { "account_types": [ ... ] } }`. Each item includes `account_type_id` (decimal string), `name`, and `description` (may be `null`). Items are ordered by `account_type_id`.
+- **Errors:** `400` invalid query; `401` missing/invalid/expired JWT or DB session; `403` non-`EMPLOYEE` role or suspended caller; `500` unexpected failure.
+- **Rules:** Returns all configured account types. IDs are returned as decimal strings to avoid JavaScript integer precision loss. The frontend must not hardcode account type IDs or names. No writes; no locks.
+- **Database impact:** Read-only query over `account_types`; no writes, locks, or explicit transaction.
+
+### C-31 — GET `/api/fees`
+
+- **Status:** Implemented; read-only reference data; `CUSTOMER`, `EMPLOYEE`, and `ADMIN`.
+- **Request:** No path parameters, query parameters, or request body. Requires a valid Bearer token authenticated through the `auth` middleware.
+- **Success:** `200`, `{ "status": "success", "data": { "fees": [ ... ] } }`. Each item includes `fee_id` (decimal string), `transaction_type_id` (decimal string), `transaction_type` (name), and `fee_amount` (decimal string with up to two decimal places).
+- **Errors:** `400` invalid query; `401` missing/invalid/expired JWT or DB session; `403` suspended caller; `500` unexpected failure.
+- **Rules:** Returns the currently configured fees by joining `fees` to `transaction_types`. Monetary values are returned as decimal strings, never JavaScript floating-point numbers. Client must not treat the returned fee as an input for financial writes; fees are resolved server-side from the database. No writes; no locks.
+- **Database impact:** Read-only join over `fees` and `transaction_types`; no writes, locks, or explicit transaction.
+
+### C-32 — GET `/api/transaction-limits`
+
+- **Status:** Implemented; read-only reference data; `CUSTOMER`, `EMPLOYEE`, and `ADMIN`.
+- **Request:** No path parameters, query parameters, or request body. Requires a valid Bearer token authenticated through the `auth` middleware.
+- **Success:** `200`, `{ "status": "success", "data": { "transaction_limits": [ ... ] } }`. Each item includes `limit_id` (decimal string), `transaction_type_id` (decimal string), `transaction_type` (name), and `daily_limit` (decimal string with up to two decimal places).
+- **Errors:** `400` invalid query; `401` missing/invalid/expired JWT or DB session; `403` suspended caller; `500` unexpected failure.
+- **Rules:** Returns the currently configured transaction limits by joining `transaction_limits` to `transaction_types`. Monetary values are returned as decimal strings, never JavaScript floating-point numbers. Client must not treat the returned limit as authoritative for writes; limits are resolved server-side from the database. No writes; no locks.
+- **Database impact:** Read-only join over `transaction_limits` and `transaction_types`; no writes, locks, or explicit transaction.
+
+### C-33 — GET `/api/journal-entries`
+
+- **Status:** Implemented; read-only accounting read model; `ADMIN` only (`CUSTOMER` and `EMPLOYEE` are forbidden).
+- **Request:** No request body. Optional query parameters: `transaction_id` (positive BIGINT string), `transaction_type` (`DEPOSIT`|`WITHDRAWAL`|`TRANSFER`|`REVERSAL`), `from` and `to` ISO 8601 datetimes with timezone offset (`from <= to`), `page` (default `1`), `page_size` (default `20`, max `100`), and `order` (`asc`|`desc`, default `desc`).
+- **Success:** `200`, `{ "status": "success", "data": { "items": [ ... ], "pagination": { "page", "page_size", "total_items", "total_pages" } } }`. Each item includes `journal_entry_id` (decimal string), `transaction_id` (decimal string), `transaction_type`, `transaction_status`, `transaction_amount` (decimal string), `fee_amount` (decimal string), `description` (may be `null`), `entry_date`, `total_debit` (decimal string), `total_credit` (decimal string), and `line_count` (integer).
+- **Errors:** `400` invalid query; `401` missing/invalid/expired JWT or DB session; `403` non-`ADMIN` role or suspended caller; `500` unexpected failure.
+- **Rules:** Returns journal entries joined to their transaction and transaction type. `total_debit` and `total_credit` are computed with SQL aggregation (`SUM`) over `journal_entry_lines` grouped by `journal_entry_id`; a `LEFT JOIN` on the aggregated lines avoids duplicating journal entries when an entry has multiple lines. `line_count` is `COUNT(*)` over the entry's lines. Entries with no lines report `0.00` totals and `0` line count. Monetary values are decimal strings; BIGINT IDs are strings. Read-only; no writes, row locks, or explicit transaction.
+- **Database impact:** Read-only queries over `journal_entries`, `transactions`, `transaction_types`, and `journal_entry_lines`; no writes, locks, or explicit transaction.
+
+### C-34 — GET `/api/journal-entries/:journal_entry_id`
+
+- **Status:** Implemented; read-only accounting read model; `ADMIN` only (`CUSTOMER` and `EMPLOYEE` are forbidden).
+- **Request:** Path parameter `journal_entry_id` (positive BIGINT string). No query parameters or request body. Requires a valid Bearer token authenticated through the `auth` middleware.
+- **Success:** `200`, `{ "status": "success", "data": { "journal_entry": { ... }, "lines": [ ... ] } }`. `journal_entry` includes `journal_entry_id`, `transaction_id`, `transaction_type`, `transaction_status`, `transaction_amount`, `fee_amount`, `description`, `entry_date`, `total_debit`, `total_credit`, and `line_count`. Each line in `lines` includes `journal_entry_line_id` (decimal string), `ledger_account_id` (decimal string), `account_code`, `account_name`, `account_category`, `bank_account_id` (decimal string or `null`), `debit` (decimal string), and `credit` (decimal string).
+- **Errors:** `400` invalid path parameter; `401` missing/invalid/expired JWT or DB session; `403` non-`ADMIN` role or suspended caller; `404` journal entry not found; `500` unexpected failure.
+- **Rules:** Returns the journal entry header with related transaction information, plus every journal entry line belonging to the entry, joined to `ledger_accounts` for account code/name/category. Lines are ordered by `journal_entry_line_id`. No line is dropped or modified; debit and credit totals are reported as stored and are not asserted to balance in the read layer. Monetary values are decimal strings; BIGINT IDs are strings. Read-only; no writes, row locks, or explicit transaction. No idempotency or other internal implementation details are exposed.
+- **Database impact:** Read-only queries over `journal_entries`, `transactions`, `transaction_types`, `journal_entry_lines`, and `ledger_accounts`; no writes, locks, or explicit transaction.
+
 ---
 
 ## 4. Audit and failed-attempt behavior
@@ -815,6 +860,7 @@ Status/message examples are representative. Exact business conflict messages are
 | Beneficiaries | `src/routes/beneficiaries.routes.ts`, `src/controllers/beneficiaries.controller.ts`, `src/services/beneficiaries.service.ts`, `src/validators/beneficiaries.validator.ts` |
 | Employees | `src/routes/employees.routes.ts`, `src/controllers/employees.controller.ts`, `src/services/employees.service.ts`, `src/validators/employees.validator.ts` |
 | Audit logs | `src/routes/audit-logs.routes.ts`, `src/controllers/audit-logs.controller.ts`, `src/services/audit-logs.service.ts`, `src/validators/audit-logs.validator.ts` |
+| Journal entries | `src/routes/journal-entries.routes.ts`, `src/controllers/journal-entries.controller.ts`, `src/services/journal-entries.service.ts`, `src/repositories/journal-entries.repository.ts`, `src/validators/journal-entries.validator.ts` |
 | Employee activity report | `src/routes/reports.routes.ts`, `src/controllers/reports.controller.ts`, `src/services/reports.service.ts`, `src/validators/reports.validator.ts` |
 | Validation and errors | `src/middlewares/validate.middleware.ts`, `src/middlewares/global-error-handler.ts`, `src/middlewares/not-found.middleware.ts` |
 | Test isolation and runtime status | `tests/setup-env.ts`, `src/config/env-schema.ts`, `package.json`, `docs/DEVELOPMENT_STATUS.md` |

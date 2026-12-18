@@ -2,7 +2,7 @@
 
 ## 1. Purpose and documentation rules
 
-This file documents the 32 HTTP endpoints currently mounted by the Express application, plus separately labelled proposals and superseded paths. It is an endpoint reference, not a promise that every proposed feature has been implemented.
+This file documents the 38 HTTP endpoints currently mounted by the Express application, plus separately labelled proposals and superseded paths. It is an endpoint reference, not a promise that every proposed feature has been implemented.
 
 The implementation status below is based on the mounted routes and their validators/controllers/services:
 
@@ -153,14 +153,35 @@ Beneficiaries are optional saved-account shortcuts. Saving a beneficiary does no
 | GET | `/audit-logs` | `ADMIN` only | Read-only, paginated audit-log explorer. Query: optional `actor_user_id`, `action` (max 100 characters), `entity_type`, `entity_id`, `from`, `to`; `page`, `page_size`, `sort=created_at`, and `order` (`asc` or `desc`). |
 | GET | `/reports/employee-activity` | `ADMIN` only | Read-only employee activity report. Required query: `from` and `to` ISO 8601 datetimes, with `from < to`. Optional `employee_id`; supports `page`, `page_size`, `sort`, and `order`. Sort fields: `total_activity`, `employee_id`, `employee_number`, `employee_name`, `employee_role`, `employee_status`, `first_activity_at`, and `last_activity_at`. Each item includes employee identity/status, total activity, per-action counts, and first/last activity timestamps. |
 
+### 3.8 Reference data
+
+| Method | Path | Authentication / access | Request contract and behavior |
+| --- | --- | --- | --- |
+| GET | `/account-types` | `EMPLOYEE` only | Read-only. Returns all account types (`account_type_id`, `name`, `description`). IDs are decimal strings. No body, path parameters, or query parameters. Used to populate the Open Account form; IDs and names must not be hardcoded in the frontend. |
+| GET | `/fees` | `CUSTOMER`, `EMPLOYEE`, and `ADMIN` | Read-only. Returns the currently configured fees, each with transaction type information (`transaction_type_id`, `transaction_type`, `transaction_type` description) and `fee_amount`. Monetary values are decimal strings. |
+| GET | `/transaction-limits` | `CUSTOMER`, `EMPLOYEE`, and `ADMIN` | Read-only. Returns the currently configured transaction limits, each with transaction type information (`transaction_type_id`, `transaction_type`) and `daily_limit`. Monetary values are decimal strings. |
+
+### 3.9 Journal entries
+
+| Method | Path | Authentication / access | Request contract and behavior |
+| --- | --- | --- | --- |
+| GET | `/journal-entries` | `ADMIN` only | Read-only, paginated journal-entry explorer. Optional query: `transaction_id` (positive BIGINT string), `transaction_type` (`DEPOSIT`\|`WITHDRAWAL`\|`TRANSFER`\|`REVERSAL`), `from` and `to` ISO 8601 datetimes with offset, `page`, `page_size`, `order` (`asc`\|`desc`). Each item includes `journal_entry_id`, `transaction_id`, `transaction_type`, `transaction_status`, `transaction_amount`, `fee_amount`, `description`, `entry_date`, `total_debit`, `total_credit`, and `line_count`. Monetary values are decimal strings; IDs are strings. `total_debit`/`total_credit` are SQL aggregates over the entry's lines. |
+| GET | `/journal-entries/:journal_entry_id` | `ADMIN` only | Read-only journal entry detail. Path parameter `journal_entry_id` (positive BIGINT string). Returns the journal entry header with related transaction information plus all journal entry lines. Each line includes `journal_entry_line_id`, `ledger_account_id`, `account_code`, `account_name`, `account_category`, `bank_account_id` (nullable), `debit`, and `credit`. Missing entry returns `404`. No idempotency or other internal implementation details are exposed. |
+
+### 3.10 Failed attempts
+
+| Method | Path | Authentication / access | Request contract and behavior |
+| --- | --- | --- | --- |
+| GET | `/failed-attempts` | `ADMIN` only | Read-only, paginated failed-attempt explorer. Optional query: `attempt_type` (`LOGIN`\|`FINANCIAL_TRANSACTION`), `user_id` (positive BIGINT string), `transaction_type` (`DEPOSIT`\|`WITHDRAWAL`\|`TRANSFER`\|`REVERSAL`), `account_id` (positive BIGINT string), `from` and `to` ISO 8601 datetimes with offset, `page`, `page_size`, `order` (`asc`\|`desc`). Each item includes `failed_attempt_id`, `user_id` (nullable), `user_name` (nullable), `user_email` (nullable), `attempt_type`, `transaction_type` (nullable), `account_id` (nullable), `attempted_amount` (nullable), `failure_reason`, `ip_address` (nullable), and `created_at`. Monetary values are decimal strings; BIGINT IDs are strings. NULL `user_id` LOGIN records return `null` for `user_id`/`user_name`/`user_email`. No attempted email is stored or exposed. No create/update/delete operations are provided. |
+
 ## 4. Current access-control summary
 
 | Role | Current API access summary |
 | --- | --- |
 | Public | Health, customer registration, login. Logout is available with a valid Bearer JWT and validates it independently. |
-| CUSTOMER | Own profile through `/auth/me`; own accounts and statements; own transactions; transfers from an account they own; beneficiary management for their own saved beneficiaries. |
-| EMPLOYEE | Customer list/details and customer approval/status changes; account opening/status changes; deposits, withdrawals, and reversals; role-scoped account/transaction/statement reads; employee self-service profile endpoints. |
-| ADMIN | Employee management, audit-log reads, employee-activity report, and the account/customer/transaction read operations explicitly allowed above. ADMIN is **not** automatically authorized for every employee-only operation: several write routes deliberately require `EMPLOYEE` only. |
+| CUSTOMER | Own profile through `/auth/me`; own accounts and statements; own transactions; transfers from an account they own; beneficiary management for their own saved beneficiaries; read-only fees and transaction limits. |
+| EMPLOYEE | Customer list/details and customer approval/status changes; account opening/status changes; deposits, withdrawals, and reversals; role-scoped account/transaction/statement reads; employee self-service profile endpoints; account types; read-only fees and transaction limits. |
+| ADMIN | Employee management, audit-log reads, employee-activity report, account types, read-only fees and transaction limits, journal entries (list and detail), and failed-attempts (list). ADMIN is **not** automatically authorized for every employee-only operation: several write routes deliberately require `EMPLOYEE` only. Read-only fees and transaction limits are allowed. |
 
 Always follow the route's actual `authorize(...)` declaration. Do not infer that ADMIN inherits EMPLOYEE permissions.
 
@@ -188,8 +209,6 @@ The following entries are not current implemented routes.
 | Method | Proposed path | Purpose / current status |
 | --- | --- | --- |
 | GET | `/users` | User directory. Not mounted; access scope and privacy policy have not been approved. |
-| GET | `/fees` | Read configured fees. Not implemented. |
-| GET | `/transaction-limits` | Read configured transaction limits. Not implemented. |
 | PATCH | `/fees/:fee_id` | Update a fee. Requires an approved configuration-change and audit policy. |
 | PATCH | `/transaction-limits/:limit_id` | Update a transaction limit. Requires an approved configuration-change and audit policy. |
 | GET | `/failed-attempts` | Read failed-attempt records. Write-side recording exists, but no read route is mounted. |
@@ -216,13 +235,13 @@ There is no mounted `/api/users` router. The superseded paths must not be docume
 ## 7. Implementation boundaries and security notes
 
 - There are no public create/update/delete endpoints for `sessions`, `audit_logs`, `failed_attempts`, `journal_entries`, or `journal_entry_lines`; these records are maintained internally by the application.
-- There is no generic CRUD API for reference tables such as `account_types`, `transaction_types`, or `ledger_accounts`.
+- There is no generic CRUD API for reference tables such as `transaction_types` or `ledger_accounts`. `account_types`, `fees`, `transaction_limits`, and journal entries have read-only endpoints only; journal entries have no create, update, or delete endpoints.
 - Never expose `password_hash`, `session_token_hash`, JWT secrets, idempotency keys, or raw database errors.
 - The JWT subject identifies the user (`users.user_id`). For employee-referenced database columns, resolve the employee row through `employees.user_id`; do not treat a user ID and employee row ID as interchangeable without that relationship.
 - Never accept the caller's role, employee identity, account balance, fee, or transaction limit as authoritative input. Resolve trusted values from the authenticated session and database.
 - Customer ownership is enforced on the server. A client-provided resource ID or filter is not proof of ownership.
 - Financial writes rely on database transactions, appropriate row locks, and idempotency. Do not weaken those guarantees when changing a controller or repository.
-- The API currently has no dedicated fees/limits administration endpoints and no failed-attempt read endpoint.
+- The API has read-only `account_types`, `fees`, and `transaction_limits` endpoints, but no dedicated fees/limits administration (create/update/delete) endpoints and no failed-attempt read endpoint.
 
 ## 8. Source map
 
@@ -239,5 +258,10 @@ There is no mounted `/api/users` router. The superseded paths must not be docume
 | Employees | `src/routes/employees.routes.ts`, `src/validators/employees.validator.ts` |
 | Audit logs | `src/routes/audit-logs.routes.ts`, `src/validators/audit-logs.validator.ts`, `src/services/audit-logs.service.ts` |
 | Employee activity report | `src/routes/reports.routes.ts`, `src/validators/reports.validator.ts`, `src/services/reports.service.ts` |
+| Account types | `src/routes/account-types.routes.ts`, `src/controllers/account-types.controller.ts`, `src/services/account-types.service.ts`, `src/repositories/account-types.repository.ts`, `src/validators/account-types.validator.ts` |
+| Fees | `src/routes/fees.routes.ts`, `src/controllers/fees.controller.ts`, `src/services/fees.service.ts`, `src/repositories/fees.repository.ts`, `src/validators/fees.validator.ts` |
+| Transaction limits | `src/routes/transaction-limits.routes.ts`, `src/controllers/transaction-limits.controller.ts`, `src/services/transaction-limits.service.ts`, `src/repositories/transaction-limits.repository.ts`, `src/validators/transaction-limits.validator.ts` |
+| Journal entries | `src/routes/journal-entries.routes.ts`, `src/controllers/journal-entries.controller.ts`, `src/services/journal-entries.service.ts`, `src/repositories/journal-entries.repository.ts`, `src/validators/journal-entries.validator.ts` |
+| Failed attempts | `src/routes/failed-attempts.routes.ts`, `src/controllers/failed-attempts.controller.ts`, `src/services/failed-attempts.service.ts`, `src/repositories/failed-attempts.repository.ts`, `src/validators/failed-attempts.validator.ts` |
 | Error response handling | `src/middlewares/global-error-handler.ts` |
 | Test execution/isolation status | `package.json`, `tests/setup-env.ts`, `src/config/env-schema.ts`, and `docs/DEVELOPMENT_STATUS.md` |

@@ -23,7 +23,7 @@ Do not upgrade a feature's verification status because a test file exists, a Typ
 
 The backend is a layered Node.js/TypeScript/Express 5 application using PostgreSQL through `pg` and parameterized raw SQL. Zod is used for request validation; JWT and bcrypt support authentication. PostgreSQL stores monetary values as `NUMERIC(15,2)`, while backend money calculations use integer minor units (`bigint`). No ORM is used.
 
-The current source exposes **32 method/path pairs** under `/api`:
+The current source exposes **37 method/path pairs** under `/api`:
 
 | Area                    | Implemented endpoints                                                                                                                                                                                                            |
 | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -36,6 +36,8 @@ The current source exposes **32 method/path pairs** under `/api`:
 | Employees               | `POST /api/employees`, `GET /api/employees`, `GET /api/employees/:employee_id`, `PATCH /api/employees/:employee_id`, `PATCH /api/employees/:employee_id/status`                                                                  |
 | Audit logs              | `GET /api/audit-logs`                                                                                                                                                                                                            |
 | Reports                 | `GET /api/reports/employee-activity`                                                                                                                                                                                             |
+| Reference data          | `GET /api/account-types`, `GET /api/fees`, `GET /api/transaction-limits`                                                                                                                                                         |
+| Journal entries         | `GET /api/journal-entries`, `GET /api/journal-entries/:journal_entry_id`                                                                                                                                                         |
 
 The inventory above is source-verified from `src/app.ts` and the routers mounted by `src/routes/index.ts`. It does not imply that every endpoint has been runtime-tested.
 
@@ -59,6 +61,8 @@ The inventory above is source-verified from `src/app.ts` and the routers mounted
 | Audit-log explorer                   | ADMIN-only, read-only, paginated and filterable audit-log endpoint.                                                                                                                                                                                                                   | Historically runtime-verified against a disposable PostgreSQL copy: 25 checks passed during the implementation phase. The live development database was not used.                                                       |
 | Employee activity report             | ADMIN-only report over employee-attributed audit activity for a caller-supplied time interval. Employees with zero activity remain included.                                                                                                                                          | Implemented in source. TypeScript typecheck/build were reported passing in the feature record, but no successful disposable-database runtime verification is recorded.                                                  |
 | Failed-attempt recording             | Invalid login attempts and selected confirmed financial business failures are recorded in `failed_attempts`. Logging is best-effort and must not mask the original failure.                                                                                                           | Implemented in source and included in the historical automated test setup. There is no failed-attempt read/list endpoint or automatic lockout policy.                                                                   |
+| Reference data (account types, fees, limits) | Read-only endpoints `GET /api/account-types` (`EMPLOYEE` only), `GET /api/fees`, and `GET /api/transaction-limits` (`CUSTOMER`, `EMPLOYEE`, `ADMIN`). Return IDs as strings and monetary values as decimal strings. No create/update/delete operations are provided. | Implemented in source. Covered by focused unit tests for authorization, response mapping, IDs, and decimal-string monetary values. No disposable-database runtime verification is recorded.                                |
+| Journal entries | ADMIN-only read-only list (`GET /api/journal-entries`) and detail (`GET /api/journal-entries/:journal_entry_id`) endpoints. List supports `transaction_id`, `transaction_type`, `from`, `to`, `page`, `page_size`, and `order` with `total_debit`/`total_credit` aggregated by SQL `SUM` over `journal_entry_lines` grouped by `journal_entry_id` (no entry duplication). Detail returns every line joined to `ledger_accounts`. Monetary values are decimal strings; IDs are strings. Missing entry returns `404`. No create/update/delete operations are provided. | Implemented in source. Covered by focused unit tests for ADMIN/CUSTOMER/EMPLOYEE authorization, pagination, filters, multi-line entries, debit/credit aggregation, decimal-string monetary values, BIGINT string identifiers, missing entry, and empty results. No disposable-database runtime verification is recorded; no PostgreSQL test database was available in this environment.                                |
 
 Historical verification values in this table are copied as historical evidence from the project records; they were not independently re-executed for this update.
 
@@ -85,7 +89,7 @@ Historical verification values in this table are copied as historical evidence f
 
 ### 4.3 Fees and limits
 
-The last recorded reference values are deposit fee `0.00 EGP`, withdrawal fee `10.00 EGP`, transfer fee `10.00 EGP`, reversal fee `0.00 EGP`, and daily transfer limit `50,000.00 EGP`. They are database configuration values from the recorded schema/data snapshot, not permanent hard-coded guarantees. The backend reads them for relevant operations. No fee/limit administration endpoint is implemented.
+The last recorded reference values are deposit fee `0.00 EGP`, withdrawal fee `10.00 EGP`, transfer fee `10.00 EGP`, reversal fee `0.00 EGP`, and daily transfer limit `50,000.00 EGP`. They are database configuration values from the recorded schema/data snapshot, not permanent hard-coded guarantees. The backend reads them for relevant operations. Read-only endpoints `GET /api/fees` and `GET /api/transaction-limits` expose the configured values; no fee/limit administration endpoint is implemented.
 
 ### 4.4 Audit behavior
 
