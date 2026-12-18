@@ -11,6 +11,7 @@ import feesRoutes from "./fees.routes";
 import journalEntriesRoutes from "./journal-entries.routes";
 import reportsRoutes from "./reports.routes";
 import statementsRoutes from "./statements.routes";
+import transactionLimitsRoutes from "./transaction-limits.routes";
 import transactionsRoutes from "./transactions.routes";
 
 const router = Router();
@@ -26,6 +27,7 @@ router.use("/reports", reportsRoutes);
 router.use("/beneficiaries", beneficiariesRoutes);
 router.use("/customers", customersRoutes);
 router.use("/employees", employeesRoutes);
+router.use("/transaction-limits", transactionLimitsRoutes);
 router.use("/transactions", transactionsRoutes);
 
 export default router;
