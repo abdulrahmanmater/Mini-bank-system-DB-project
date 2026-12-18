@@ -15,6 +15,7 @@ export function Input({
   helperText,
   id,
   leftIcon,
+  children,
   ...props
 }: InputProps) {
   const generatedId = React.useId()
@@ -45,6 +46,7 @@ export function Input({
           aria-invalid={error ? true : undefined}
           aria-describedby={error ? `${inputId}-error` : helperText ? `${inputId}-helper` : undefined}
         />
+        {children}
       </div>
       {error && (
         <p id={`${inputId}-error`} className="text-sm text-destructive" role="alert">
