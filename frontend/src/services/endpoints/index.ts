@@ -39,4 +39,20 @@ export const API_PATHS = {
   transactionLimits: {
     list: "/transaction-limits",
   },
+  employees: {
+    list: "/employees",
+    byId: (id: string) => `/employees/${id}`,
+    create: "/employees",
+    statusChange: (id: string) => `/employees/${id}/status`,
+  },
+  auditLogs: {
+    list: "/audit-logs",
+  },
+  journalEntries: {
+    list: "/journal-entries",
+    byId: (id: string) => `/journal-entries/${id}`,
+  },
+  failedAttempts: {
+    list: "/failed-attempts",
+  },
 } as const

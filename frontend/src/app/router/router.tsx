@@ -20,6 +20,13 @@ import { TransactionDetails } from "../../pages/customer/TransactionDetails"
 import { Transfers } from "../../pages/customer/Transfers"
 import { Beneficiaries } from "../../pages/customer/Beneficiaries"
 import { AdminDashboard } from "../../pages/admin/Dashboard"
+import { Employees } from "../../pages/admin/Employees"
+import { EmployeeCreate } from "../../pages/admin/EmployeeCreate"
+import { EmployeeDetails } from "../../pages/admin/EmployeeDetails"
+import { AuditLogs } from "../../pages/admin/AuditLogs"
+import { FailedAttempts } from "../../pages/admin/FailedAttempts"
+import { JournalEntries } from "../../pages/admin/JournalEntries"
+import { JournalEntryDetails } from "../../pages/admin/JournalEntryDetails"
 import { EmployeeDashboard } from "../../pages/employee/Dashboard"
 import { Customers as EmployeeCustomers } from "../../pages/employee/Customers"
 import { CustomerDetails } from "../../pages/employee/CustomerDetails"
@@ -117,6 +124,13 @@ export function Router() {
         >
           <Route index element={<AdminDashboard />} />
           <Route path="dashboard" element={<AdminDashboard />} />
+          <Route path="employees" element={<Employees />} />
+          <Route path="employees/create" element={<EmployeeCreate />} />
+          <Route path="employees/:employee_id" element={<EmployeeDetails />} />
+          <Route path="audit-logs" element={<AuditLogs />} />
+          <Route path="journal-entries" element={<JournalEntries />} />
+          <Route path="journal-entries/:journal_entry_id" element={<JournalEntryDetails />} />
+          <Route path="failed-attempts" element={<FailedAttempts />} />
         </Route>
 
         <Route
