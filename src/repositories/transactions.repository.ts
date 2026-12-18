@@ -284,9 +284,7 @@ const resolveTransactionType = async (
 
   const transactionType = result.rows[0];
   if (!transactionType) {
-    throw new InternalServerError(
-      `Transaction type ${kind} is not configured`,
-    );
+    throw new InternalServerError(`Transaction type ${kind} is not configured`);
   }
 
   return transactionType;
@@ -498,9 +496,7 @@ const resolveLedgerAccountIds = async (
   const ledgerAccounts = new Map<string, string>();
 
   for (const code of requiredCodes) {
-    const ledgerAccount = result.rows.find(
-      (row) => row.account_code === code,
-    );
+    const ledgerAccount = result.rows.find((row) => row.account_code === code);
 
     if (!ledgerAccount || !ledgerAccount.is_active) {
       throw new InternalServerError(
@@ -529,7 +525,10 @@ const isSameNormalizedRequest = (
   }
 
   const existingAmountMinor = parseDecimalToMinor(existing.amount);
-  if (existingAmountMinor === null || existingAmountMinor !== expected.amountMinor) {
+  if (
+    existingAmountMinor === null ||
+    existingAmountMinor !== expected.amountMinor
+  ) {
     return false;
   }
 
@@ -606,7 +605,10 @@ const executeCashTransaction = async (
   try {
     await client.query("BEGIN");
 
-    const employeeId = await findEmployeeIdOrThrow(client, input.employeeUserId);
+    const employeeId = await findEmployeeIdOrThrow(
+      client,
+      input.employeeUserId,
+    );
 
     const transactionType = await resolveTransactionType(client, kind);
 
@@ -647,7 +649,10 @@ const executeCashTransaction = async (
       throw new ConflictError("Deposit fee must be zero");
     }
 
-    if (kind === "WITHDRAWAL" && input.amountMinor + feeMinor > MAX_MINOR_UNITS) {
+    if (
+      kind === "WITHDRAWAL" &&
+      input.amountMinor + feeMinor > MAX_MINOR_UNITS
+    ) {
       throw new BadRequestError(
         "Withdrawal amount plus fee exceeds the maximum allowed amount",
         [
@@ -1155,15 +1160,12 @@ const executeTransferTransaction = async (
     await client.query("BEGIN");
 
     if (input.sourceAccountId === input.destinationAccountId) {
-      throw new BadRequestError(
-        "Source and destination accounts must differ",
-        [
-          {
-            field: "body.destination_account_id",
-            message: "Source and destination accounts must differ",
-          },
-        ],
-      );
+      throw new BadRequestError("Source and destination accounts must differ", [
+        {
+          field: "body.destination_account_id",
+          message: "Source and destination accounts must differ",
+        },
+      ]);
     }
 
     const userResult = await client.query<LockedUserRow>(
@@ -1258,15 +1260,12 @@ const executeTransferTransaction = async (
         : input.requestedMinor;
 
     if (recipientMinor <= 0n) {
-      throw new BadRequestError(
-        "Recipient amount must be greater than zero",
-        [
-          {
-            field: "body.amount",
-            message: "Recipient amount must be greater than zero",
-          },
-        ],
-      );
+      throw new BadRequestError("Recipient amount must be greater than zero", [
+        {
+          field: "body.amount",
+          message: "Recipient amount must be greater than zero",
+        },
+      ]);
     }
 
     if (totalDebitMinor > MAX_MINOR_UNITS) {
@@ -1326,9 +1325,7 @@ const executeTransferTransaction = async (
     }
 
     const sourceAccount = lockedAccounts.get(input.sourceAccountId)!;
-    const destinationAccount = lockedAccounts.get(
-      input.destinationAccountId,
-    )!;
+    const destinationAccount = lockedAccounts.get(input.destinationAccountId)!;
 
     if (sourceAccount.customer_id !== input.customerUserId) {
       throw new ForbiddenError(
@@ -1733,7 +1730,9 @@ const executeTransferTransactionWithRecovery = async (
           description: input.description,
         };
 
-        if (!isSameTransferFingerprint(storedFingerprint, expectedFingerprint)) {
+        if (
+          !isSameTransferFingerprint(storedFingerprint, expectedFingerprint)
+        ) {
           throw new ConflictError(IDEMPOTENCY_CONFLICT_MESSAGE);
         }
 
@@ -1796,7 +1795,10 @@ const executeReversalTransaction = async (
   try {
     await client.query("BEGIN");
 
-    const employeeId = await findEmployeeIdOrThrow(client, input.employeeUserId);
+    const employeeId = await findEmployeeIdOrThrow(
+      client,
+      input.employeeUserId,
+    );
 
     const reversalTransactionType = await resolveTransactionType(
       client,
@@ -1867,7 +1869,10 @@ const executeReversalTransaction = async (
     const trackedOriginalAmountMinor = parseDecimalToMinor(
       originalTransaction.amount,
     );
-    if (trackedOriginalAmountMinor !== null && trackedOriginalAmountMinor > 0n) {
+    if (
+      trackedOriginalAmountMinor !== null &&
+      trackedOriginalAmountMinor > 0n
+    ) {
       failureContext.attemptedAmountMinor = trackedOriginalAmountMinor;
     }
 
@@ -1905,7 +1910,9 @@ const executeReversalTransaction = async (
       originalTransaction.transaction_type_name !== "WITHDRAWAL" &&
       originalTransaction.transaction_type_name !== "TRANSFER"
     ) {
-      throw new InternalServerError("Original transaction type is not supported");
+      throw new InternalServerError(
+        "Original transaction type is not supported",
+      );
     }
 
     if (originalTransaction.status !== "COMPLETED") {
@@ -1922,7 +1929,9 @@ const executeReversalTransaction = async (
     const feeMinor = parseDbMoneyToMinor(originalTransaction.fee_amount);
 
     if (amountMinor <= 0n || feeMinor < 0n) {
-      throw new InternalServerError("Invalid monetary value stored in database");
+      throw new InternalServerError(
+        "Invalid monetary value stored in database",
+      );
     }
 
     const reversalFeeMinor = await resolveFeeMinor(
@@ -1998,9 +2007,7 @@ const executeReversalTransaction = async (
       requiredLedgerCodes,
     );
 
-    const bankCashLedgerAccountId = ledgerAccountIds.get(
-      BANK_CASH_LEDGER_CODE,
-    );
+    const bankCashLedgerAccountId = ledgerAccountIds.get(BANK_CASH_LEDGER_CODE);
     const customerDepositsLedgerAccountId = ledgerAccountIds.get(
       CUSTOMER_DEPOSITS_LEDGER_CODE,
     )!;
@@ -2593,7 +2600,9 @@ const TRANSACTION_JOINS = `
   LEFT JOIN bank_accounts AS dst ON dst.account_id = t.destination_account_id
 `;
 
-const mapTransactionListRow = (row: TransactionListRow): TransactionListItem => {
+const mapTransactionListRow = (
+  row: TransactionListRow,
+): TransactionListItem => {
   const amountMinor = parseDbMoneyToMinor(row.amount);
   const feeMinor = parseDbMoneyToMinor(row.fee_amount);
 

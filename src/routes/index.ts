@@ -1,6 +1,7 @@
 import { Router } from "express";
 
 import auditLogsRoutes from "./audit-logs.routes";
+import accountTypesRoutes from "./account-types.routes";
 import authRoutes from "./auth.routes";
 import accountsRoutes from "./accounts.routes";
 import beneficiariesRoutes from "./beneficiaries.routes";
@@ -12,6 +13,7 @@ import transactionsRoutes from "./transactions.routes";
 
 const router = Router();
 
+router.use("/account-types", accountTypesRoutes);
 router.use("/auth", authRoutes);
 router.use("/accounts", accountsRoutes);
 router.use("/accounts", statementsRoutes);
