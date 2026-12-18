@@ -64,6 +64,7 @@ export type AccountStatus = "ACTIVE" | "FROZEN" | "CLOSED"
 export interface AccountType {
   account_type_id: string
   name: string
+  description?: string | null
 }
 
 export interface Account {
@@ -221,4 +222,99 @@ export interface CreateBeneficiaryRequest {
 
 export interface UpdateBeneficiaryRequest {
   nickname: string | null
+}
+
+/* ---- Customers ---- */
+
+export type CustomerApprovalStatus = "PENDING" | "APPROVED" | "REJECTED"
+
+export interface CustomerListItem {
+  customer_id: string
+  full_name: string
+  email: string
+  phone: string
+  status: "ACTIVE" | "SUSPENDED"
+  national_id: string
+  date_of_birth: string
+  address: string
+  approval_status: CustomerApprovalStatus
+  reviewed_by: string | null
+  reviewed_at: string | null
+  created_at: string
+}
+
+export interface CustomerDetails extends CustomerListItem {
+  role: Role
+}
+
+export interface CustomerListResponse extends PaginatedResponse<CustomerListItem> {}
+
+export interface ReviewCustomerBody {
+  approval_status: "APPROVED" | "REJECTED"
+}
+
+export type UpdateCustomerStatusBody =
+  | { status: "SUSPENDED"; reason: string }
+  | { status: "ACTIVE"; reason?: string }
+
+export interface CustomerReviewRecord {
+  customer_id: string
+  approval_status: "APPROVED" | "REJECTED"
+  reviewed_by: string
+  reviewed_at: string
+}
+
+/* ---- Account opening and status ---- */
+
+export interface CreatedAccount extends Account {
+  opened_by_employee_id: string
+}
+
+export interface OpenAccountBody {
+  customer_id: string
+  account_type_id: string
+}
+
+export interface OpenAccountResponse {
+  account: CreatedAccount
+}
+
+export interface UpdateAccountStatusBody {
+  status: AccountStatus
+}
+
+/* ---- Deposits and withdrawals ---- */
+
+export interface DepositBody {
+  destination_account_id: string
+  amount: string
+  description?: string
+}
+
+export interface WithdrawalBody {
+  source_account_id: string
+  amount: string
+  description?: string
+}
+
+export interface ReversalBody {
+  reason: string
+}
+
+export interface FinancialTransactionResult {
+  transaction: Transaction
+  replayed: boolean
+}
+
+/* ---- Transaction limits ---- */
+
+export interface TransactionLimit {
+  limit_id: string
+  transaction_type_id: string
+  transaction_type: string
+  daily_limit: string
+}
+
+export interface TransactionLimitsResponse {
+  limits: TransactionLimit[]
 }

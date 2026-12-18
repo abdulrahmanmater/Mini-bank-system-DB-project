@@ -8,6 +8,7 @@ import {
 import { useAuth } from "../../hooks/useAuth"
 import { CustomerLayout } from "../../layouts/CustomerLayout"
 import { AdminLayout } from "../../layouts/AdminLayout"
+import { EmployeeLayout } from "../../layouts/EmployeeLayout"
 import { Login } from "../../pages/auth/Login"
 import { Register } from "../../pages/auth/Register"
 import { CustomerDashboard } from "../../pages/customer/Dashboard"
@@ -19,6 +20,16 @@ import { TransactionDetails } from "../../pages/customer/TransactionDetails"
 import { Transfers } from "../../pages/customer/Transfers"
 import { Beneficiaries } from "../../pages/customer/Beneficiaries"
 import { AdminDashboard } from "../../pages/admin/Dashboard"
+import { EmployeeDashboard } from "../../pages/employee/Dashboard"
+import { Customers as EmployeeCustomers } from "../../pages/employee/Customers"
+import { CustomerDetails } from "../../pages/employee/CustomerDetails"
+import { AccountDetails as EmployeeAccountDetails } from "../../pages/employee/AccountDetails"
+import { Accounts as EmployeeAccounts } from "../../pages/employee/Accounts"
+import { OpenAccount } from "../../pages/employee/OpenAccount"
+import { Deposits } from "../../pages/employee/Deposits"
+import { Withdrawals } from "../../pages/employee/Withdrawals"
+import { Transactions as EmployeeTransactions } from "../../pages/employee/Transactions"
+import { TransactionDetails as EmployeeTransactionDetails } from "../../pages/employee/TransactionDetails"
 
 function Forbidden() {
   return (
@@ -106,6 +117,27 @@ export function Router() {
         >
           <Route index element={<AdminDashboard />} />
           <Route path="dashboard" element={<AdminDashboard />} />
+        </Route>
+
+        <Route
+          path="/employee"
+          element={
+            <RequireRole allowedRoles={["EMPLOYEE"]}>
+              <EmployeeLayout user={user ?? null} />
+            </RequireRole>
+          }
+        >
+          <Route index element={<EmployeeDashboard />} />
+          <Route path="dashboard" element={<EmployeeDashboard />} />
+          <Route path="customers" element={<EmployeeCustomers />} />
+          <Route path="customers/:customerId" element={<CustomerDetails />} />
+          <Route path="accounts" element={<EmployeeAccounts />} />
+          <Route path="accounts/:accountId" element={<EmployeeAccountDetails />} />
+          <Route path="accounts/open" element={<OpenAccount />} />
+          <Route path="transactions/deposits" element={<Deposits />} />
+          <Route path="transactions/withdrawals" element={<Withdrawals />} />
+          <Route path="transactions" element={<EmployeeTransactions />} />
+          <Route path="transactions/:transactionId" element={<EmployeeTransactionDetails />} />
         </Route>
 
         <Route path="/" element={<Navigate to="/login" replace />} />

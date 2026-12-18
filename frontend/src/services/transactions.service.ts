@@ -6,6 +6,10 @@ import type {
   TransferResponse,
   TransactionListResponse,
   TransactionDetails,
+  DepositBody,
+  WithdrawalBody,
+  ReversalBody,
+  FinancialTransactionResult,
 } from "../types"
 
 export interface ListTransactionsParams {
@@ -38,4 +42,21 @@ export const transactionsService = {
     post<TransferResponse>(API_PATHS.transactions.transfer, body, {
       headers: { "Idempotency-Key": idempotencyKey },
     }),
+
+  deposit: (body: DepositBody, idempotencyKey: string) =>
+    post<FinancialTransactionResult>(API_PATHS.transactions.deposit, body, {
+      headers: { "Idempotency-Key": idempotencyKey },
+    }),
+
+  withdrawal: (body: WithdrawalBody, idempotencyKey: string) =>
+    post<FinancialTransactionResult>(API_PATHS.transactions.withdrawal, body, {
+      headers: { "Idempotency-Key": idempotencyKey },
+    }),
+
+  reverse: (transactionId: string, body: ReversalBody, idempotencyKey: string) =>
+    post<FinancialTransactionResult>(
+      API_PATHS.transactions.reversal(transactionId),
+      body,
+      { headers: { "Idempotency-Key": idempotencyKey } },
+    ),
 }
