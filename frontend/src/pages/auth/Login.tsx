@@ -81,9 +81,9 @@ export function Login() {
     setIsSubmitting(true)
     try {
       const response = await authService.login(form)
-      login(response.access_token, response.user)
+      login(response.data.access_token, response.data.user)
 
-      switch (response.user.role) {
+      switch (response.data.user.role) {
         case "CUSTOMER":
           navigate("/customer/dashboard")
           break

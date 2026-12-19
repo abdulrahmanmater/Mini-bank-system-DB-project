@@ -14,7 +14,10 @@ export const authService = {
   registerCustomer: (data: RegisterCustomerRequest) =>
     post<RegisterCustomerResponse>(API_PATHS.auth.registerCustomer, data),
 
-  me: () => get<{ user: User }>(API_PATHS.auth.me),
+  me: async () => {
+    const response = await get<{ status: string; data: { user: User } }>(API_PATHS.auth.me)
+    return response.data
+  },
 
   logout: () => post<{ message: string }>(API_PATHS.auth.logout),
 }

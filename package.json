@@ -8,7 +8,8 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "test": "node --import tsx --import ./tests/setup-env.ts --test tests/*.test.ts tests/unit/*.test.ts",
-  "test:integration": "node --import tsx --import ./tests/setup-env.ts --test-concurrency=1 --test tests/integration/*.test.ts"
+  "test:integration": "node --import tsx --import ./tests/setup-env.ts --test-concurrency=1 --test tests/integration/*.test.ts",
+  "seed:dev:accounts": "tsx src/scripts/seed-dev-accounts.ts"
   },
   "repository": {
     "type": "git",

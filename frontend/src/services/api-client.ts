@@ -46,7 +46,7 @@ function buildHeaders(
     !(init.body instanceof URLSearchParams) &&
     !(init.body instanceof Blob)
 
-  if (hasBody && typeof init.body === "object") {
+  if (hasBody && (typeof init.body === "string" || typeof init.body === "object")) {
     headers["Content-Type"] = "application/json"
   }
 

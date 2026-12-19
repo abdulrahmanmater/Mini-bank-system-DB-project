@@ -14,11 +14,16 @@ export interface LoginRequest {
   password: string
 }
 
-export interface LoginResponse {
+export interface LoginResponsePayload {
   access_token: string
   token_type: "Bearer"
   expires_in: number
   user: User
+}
+
+export interface LoginResponse {
+  status: string
+  data: LoginResponsePayload
 }
 
 export interface RegisterCustomerRequest {

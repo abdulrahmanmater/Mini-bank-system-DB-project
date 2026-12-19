@@ -121,15 +121,27 @@ export function Register() {
             "An account with this email, phone, or national ID already exists.",
           )
         } else if (status === 400) {
-          setApiError(
-            error.message ||
-              "Please correct the highlighted fields and try again.",
-          )
+          const err = error as {
+            status: number
+            message: string
+            errors?: Array<{ field: string; message: string }>
+          }
+          if (err.errors?.length) {
+            const fieldErrors: Partial<Record<keyof RegisterFormData, string>> = {}
+            for (const e of err.errors) {
+              const field = e.field.replace(/^body\./, "") as keyof RegisterFormData
+              fieldErrors[field] = e.message
+            }
+            setErrors(fieldErrors)
+            setApiError("Please correct the highlighted fields and try again.")
+          } else {
+            setApiError(error.message || "Please correct the highlighted fields and try again.")
+          }
         } else {
           setApiError(error.message || "Registration failed. Please try again.")
         }
       } else {
-        setApiError("Registration failed. Please try again.")
+        setApiError("Unable to connect to the server. Please try again later.")
       }
       return
     }

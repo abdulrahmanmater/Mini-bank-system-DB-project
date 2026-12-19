@@ -22,12 +22,13 @@ export interface ListEmployeesParams {
 }
 
 export const employeesService = {
-  list: (params: ListEmployeesParams = {}) => {
+  list: async (params: ListEmployeesParams = {}) => {
     const query = buildQueryString(params as Record<string, unknown>)
     const path = query
       ? `${API_PATHS.employees.list}?${query}`
       : API_PATHS.employees.list
-    return get<EmployeeListResponse>(path)
+    const response = await get<{ status: string; data: EmployeeListResponse }>(path)
+    return response.data
   },
 
   get: (employeeId: string) =>
