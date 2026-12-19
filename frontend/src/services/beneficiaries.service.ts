@@ -16,16 +16,21 @@ export interface ListBeneficiariesParams {
 }
 
 export const beneficiariesService = {
-  list: (params: ListBeneficiariesParams = {}) => {
+  list: async (params: ListBeneficiariesParams = {}) => {
     const query = buildQueryString(params as Record<string, unknown>)
     const path = query
       ? `${API_PATHS.beneficiaries.list}?${query}`
       : API_PATHS.beneficiaries.list
-    return get<BeneficiaryListResponse>(path)
+    const response = await get<{ status: string; data: BeneficiaryListResponse }>(path)
+    return response.data
   },
 
-  get: (beneficiaryId: string) =>
-    get<BeneficiaryResponse>(API_PATHS.beneficiaries.byId(beneficiaryId)),
+  get: async (beneficiaryId: string) => {
+    const response = await get<{ status: string; data: BeneficiaryResponse }>(
+      API_PATHS.beneficiaries.byId(beneficiaryId),
+    )
+    return response.data
+  },
 
   create: (body: CreateBeneficiaryRequest) =>
     post<BeneficiaryResponse>(API_PATHS.beneficiaries.list, body),

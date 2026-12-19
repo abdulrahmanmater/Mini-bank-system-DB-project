@@ -7,5 +7,8 @@ export interface TransactionLimitsResponse {
 }
 
 export const transactionLimitsService = {
-  list: () => get<TransactionLimitsResponse>(API_PATHS.transactionLimits.list),
+  list: async () => {
+    const response = await get<{ status: string; data: TransactionLimitsResponse }>(API_PATHS.transactionLimits.list)
+    return response.data
+  },
 }

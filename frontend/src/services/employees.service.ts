@@ -31,10 +31,12 @@ export const employeesService = {
     return response.data
   },
 
-  get: (employeeId: string) =>
-    get<{ employee: EmployeeListItem }>(
+  get: async (employeeId: string) => {
+    const response = await get<{ status: string; data: { employee: EmployeeListItem } }>(
       API_PATHS.employees.byId(employeeId),
-    ),
+    )
+    return response.data.employee
+  },
 
   create: (body: CreateEmployeeRequest) =>
     post<CreateEmployeeResponse>(API_PATHS.employees.create, body),

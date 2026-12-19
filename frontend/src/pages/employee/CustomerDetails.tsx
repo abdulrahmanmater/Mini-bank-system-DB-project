@@ -42,13 +42,13 @@ export function CustomerDetails() {
   const [reviewError, setReviewError] = useState<string | null>(null)
   const [statusError, setStatusError] = useState<string | null>(null)
 
-  const loadCustomer = useCallback(async () => {
+    const loadCustomer = useCallback(async () => {
     if (!customerId) return
     setLoading(true)
     setError(null)
     try {
       const result = await customersService.get(customerId)
-      setCustomer(result.customer)
+      setCustomer(result)
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load customer details.")
     } finally {
@@ -60,12 +60,12 @@ export function CustomerDetails() {
     loadCustomer()
   }, [loadCustomer])
 
-  const refreshCustomer = useCallback(async () => {
+    const refreshCustomer = useCallback(async () => {
     if (!customerId) return
     setLoading(true)
     try {
       const result = await customersService.get(customerId)
-      setCustomer(result.customer)
+      setCustomer(result)
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to refresh customer details.")
     } finally {
@@ -373,11 +373,8 @@ export function CustomerDetails() {
       </div>
 
       {/* Review confirmation dialog */}
-      <div
-        className="fixed inset-0 z-50 flex items-center justify-center"
-        aria-hidden={!reviewDialog.open ? "true" : undefined}
-      >
-        {reviewDialog.open && (
+      {reviewDialog.open && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center">
           <>
             <div
               className="fixed inset-0 bg-black/20 backdrop-blur-sm"
@@ -388,7 +385,8 @@ export function CustomerDetails() {
                 title={`Confirm ${
                   reviewDialog.action ?? "action"
                 }`}
-              />              <CardContent>
+              />
+              <CardContent>
                 <p className="text-sm text-muted-foreground">
                   Are you sure you want to{" "}
                   {reviewDialog.action?.toLowerCase() ?? "action"}
@@ -420,23 +418,24 @@ export function CustomerDetails() {
               </CardFooter>
             </Card>
           </>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Suspend/reactivate confirmation dialog */}
-      <div
-        className="fixed inset-0 z-50 flex items-center justify-center"
-        aria-hidden={!suspendDialog.open ? "true" : undefined}
-      >
-        {suspendDialog.open && (
+      {suspendDialog.open && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center">
           <>
             <div
               className="fixed inset-0 bg-black/20 backdrop-blur-sm"
-              onClick={() => setSuspendDialog({ open: false, action: null, reason: "" })}
+              onClick={() =>
+                setSuspendDialog({ open: false, action: null, reason: "" })
+              }
             />
             <Card className="relative w-full max-w-md mx-4">
               <CardHeader
-                title={`Confirm ${suspendDialog.action === "SUSPENDED" ? "Suspension" : "Reactivation"}`}
+                title={`Confirm ${
+                  suspendDialog.action === "SUSPENDED" ? "Suspension" : "Reactivation"
+                }`}
               />
               <CardContent className="space-y-3">
                 <p className="text-sm text-muted-foreground">
@@ -485,8 +484,8 @@ export function CustomerDetails() {
               </CardFooter>
             </Card>
           </>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   )
 }

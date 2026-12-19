@@ -9,7 +9,7 @@ import { DateDisplay } from "../../components/ui/DateDisplay"
 import { Pagination } from "../../components/ui/Pagination"
 import { transactionsService } from "../../services/transactions.service"
 import type { Transaction } from "../../types"
-import { useNavigate } from "react-router-dom"
+import { useNavigate, useSearchParams } from "react-router-dom"
 
 type TransactionType = "DEPOSIT" | "WITHDRAWAL" | "TRANSFER" | "REVERSAL"
 type TransactionStatus = "PENDING" | "COMPLETED" | "FAILED" | "REVERSED"
@@ -70,7 +70,12 @@ function statusVariant(status: string) {
 
 export function Transactions() {
   const navigate = useNavigate()
-  const [filters, setFilters] = useState<TransactionFilters>({ ...DEFAULT_FILTERS })
+  const [searchParams] = useSearchParams()
+  const urlAccountId = searchParams.get("account_id") || ""
+  const [filters, setFilters] = useState<TransactionFilters>({
+    ...DEFAULT_FILTERS,
+    account_id: urlAccountId,
+  })
   const [transactions, setTransactions] = useState<Transaction[]>([])
   const [pagination, setPagination] = useState({
     page: 1,

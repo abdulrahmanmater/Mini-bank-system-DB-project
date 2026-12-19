@@ -3,5 +3,8 @@ import { API_PATHS } from "./endpoints"
 import type { FeeResponse } from "../types"
 
 export const feesService = {
-  list: () => get<FeeResponse>(API_PATHS.fees.list),
+  list: async () => {
+    const response = await get<{ status: string; data: FeeResponse }>(API_PATHS.fees.list)
+    return response.data
+  },
 }

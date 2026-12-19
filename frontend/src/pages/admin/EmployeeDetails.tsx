@@ -81,20 +81,20 @@ export function EmployeeDetails() {
   } | null>(null)
   const [newStatus, setNewStatus] = useState<EmployeeUserStatus | null>(null)
 
-  const loadEmployee = useCallback(async () => {
+    const loadEmployee = useCallback(async () => {
     if (!employee_id) return
     setLoading(true)
     setError(null)
     try {
       const result = await employeesService.get(employee_id)
-      setEmployee(result.employee)
+      setEmployee(result)
       setProfileForm({
-        full_name: result.employee.full_name,
-        phone: result.employee.phone,
-        job_title: result.employee.job_title,
-        hire_date: result.employee.hire_date,
+        full_name: result.full_name,
+        phone: result.phone,
+        job_title: result.job_title,
+        hire_date: result.hire_date,
       })
-      setNewStatus(result.employee.status)
+      setNewStatus(result.status)
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load employee details.")
     } finally {
@@ -106,19 +106,19 @@ export function EmployeeDetails() {
     loadEmployee()
   }, [loadEmployee])
 
-  const refreshEmployee = useCallback(async () => {
+    const refreshEmployee = useCallback(async () => {
     if (!employee_id) return
     setLoading(true)
     try {
       const result = await employeesService.get(employee_id)
-      setEmployee(result.employee)
+      setEmployee(result)
       setProfileForm({
-        full_name: result.employee.full_name,
-        phone: result.employee.phone,
-        job_title: result.employee.job_title,
-        hire_date: result.employee.hire_date,
+        full_name: result.full_name,
+        phone: result.phone,
+        job_title: result.job_title,
+        hire_date: result.hire_date,
       })
-      setNewStatus(result.employee.status)
+      setNewStatus(result.status)
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to refresh employee details.")
     } finally {

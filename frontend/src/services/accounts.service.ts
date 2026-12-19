@@ -19,14 +19,19 @@ export interface ListAccountsParams {
 }
 
 export const accountsService = {
-  list: (params: ListAccountsParams = {}) => {
+  list: async (params: ListAccountsParams = {}) => {
     const query = buildQueryString(params as Record<string, unknown>)
     const path = query ? `${API_PATHS.accounts.list}?${query}` : API_PATHS.accounts.list
-    return get<AccountListResponse>(path)
+    const response = await get<{ status: string; data: AccountListResponse }>(path)
+    return response.data
   },
 
-  get: (accountId: string) =>
-    get<{ account: Account }>(API_PATHS.accounts.byId(accountId)),
+  get: async (accountId: string) => {
+    const response = await get<{ status: string; data: { account: Account } }>(
+      API_PATHS.accounts.byId(accountId),
+    )
+    return response.data.account
+  },
 
   open: (body: OpenAccountBody) =>
     post<OpenAccountResponse>(API_PATHS.accounts.open, body),

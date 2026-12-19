@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react"
-import { useNavigate } from "react-router-dom"
+import { useNavigate, useLocation } from "react-router-dom"
 import { ArrowRight, Banknote } from "lucide-react"
 import { Button } from "../../components/ui/Button"
 import { Card, CardContent, CardFooter, CardHeader } from "../../components/ui/Card"
@@ -7,6 +7,7 @@ import { Alert } from "../../components/ui/Alert"
 import { Badge } from "../../components/ui/Badge"
 import { Input } from "../../components/ui/Input"
 import { Money } from "../../components/ui/Money"
+import { AccountPicker } from "../../components/AccountPicker"
 import { transactionsService } from "../../services/transactions.service"
 import { feesService } from "../../services/fees.service"
 import type { DepositBody, Fee } from "../../types"
@@ -34,6 +35,8 @@ function getDepositFee(fees: Fee[]): string | null {
 
 export function Deposits() {
   const navigate = useNavigate()
+  const location = useLocation()
+  const state = location.state as { accountId?: string } | undefined
   const [form, setForm] = useState<DepositFormData>({ ...INITIAL_FORM })
   const [idempotencyKey, setIdempotencyKey] = useState<string | null>(null)
   const [fees, setFees] = useState<Fee[]>([])
@@ -70,6 +73,13 @@ export function Deposits() {
   useEffect(() => {
     loadFees()
   }, [loadFees])
+
+  useEffect(() => {
+    const accountId = state?.accountId
+    if (accountId && !form.destination_account_id) {
+      setForm((prev) => ({ ...prev, destination_account_id: accountId.trim() }))
+    }
+  }, [state, form.destination_account_id])
 
   const depositFee = getDepositFee(fees)
 
@@ -339,26 +349,27 @@ export function Deposits() {
         <CardContent>
           <form id="deposit-form" onSubmit={handleSubmit} className="space-y-5">
             <div className="grid gap-5 md:grid-cols-2">
-              <div className="flex flex-col gap-1">
-                <label htmlFor="destination-account-id" className="text-sm font-medium text-foreground">
-                  Destination Account ID
-                </label>
-                <Input
-                  id="destination-account-id"
-                  type="text"
-                  placeholder="e.g. 55"
-                  value={form.destination_account_id}
-                  onChange={(e) => handleChange("destination_account_id", e.target.value)}
-                  disabled={loading}
-                  error={fieldErrors.destination_account_id}
-                  helperText="The account ID (not account number) to deposit funds into"
-                />
-                {fieldErrors.destination_account_id && (
-                  <p className="text-sm text-destructive" role="alert">
-                    {fieldErrors.destination_account_id}
-                  </p>
-                )}
-              </div>
+              <AccountPicker
+                label="Destination Account"
+                value={form.destination_account_id || null}
+                onChange={(accountId) => {
+                  setForm((prev) => ({
+                    ...prev,
+                    destination_account_id: accountId ?? "",
+                  }))
+                  setIdempotencyKey(null)
+                  if (fieldErrors.destination_account_id) {
+                    setFieldErrors((prev) => {
+                      const next = { ...prev }
+                      delete next.destination_account_id
+                      return next
+                    })
+                  }
+                }}
+                disabled={loading}
+                error={fieldErrors.destination_account_id}
+                helperText="The account to deposit funds into. Preselected from Account Details; search to choose another."
+              />
 
               <div className="flex flex-col gap-1">
                 <label htmlFor="amount" className="text-sm font-medium text-foreground">

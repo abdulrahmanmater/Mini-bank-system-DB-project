@@ -59,7 +59,7 @@ export function TransactionDetails() {
     setNotFound(false)
     try {
       const result = await transactionsService.get(transaction_id)
-      setTransaction(result.transaction)
+      setTransaction(result)
     } catch (err) {
       if (err instanceof Error && "status" in err && (err as { status: number }).status === 404) {
         setNotFound(true)

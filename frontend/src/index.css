@@ -26,12 +26,6 @@
   --breakpoint-xl: 1280px;
 }
 
-* {
-  box-sizing: border-box;
-  margin: 0;
-  padding: 0;
-}
-
 html {
   font-family: var(--font-sans);
 }

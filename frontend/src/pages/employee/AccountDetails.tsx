@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
 import { useNavigate, useParams } from "react-router-dom"
-import { ArrowLeft } from "lucide-react"
+import { ArrowLeft, Plus, List } from "lucide-react"
 import { Button } from "../../components/ui/Button"
 import { Card, CardContent, CardFooter, CardHeader } from "../../components/ui/Card"
 import { Alert } from "../../components/ui/Alert"
@@ -41,13 +41,13 @@ export function AccountDetails() {
   })
   const [actionError, setActionError] = useState<string | null>(null)
 
-  const loadAccount = useCallback(async () => {
+    const loadAccount = useCallback(async () => {
     if (!accountId) return
     setLoading(true)
     setError(null)
     try {
       const result = await accountsService.get(accountId)
-      setAccount(result.account)
+      setAccount(result)
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load account details.")
     } finally {
@@ -59,12 +59,12 @@ export function AccountDetails() {
     loadAccount()
   }, [loadAccount])
 
-  const refreshAccount = useCallback(async () => {
+    const refreshAccount = useCallback(async () => {
     if (!accountId) return
     setLoading(true)
     try {
       const result = await accountsService.get(accountId)
-      setAccount(result.account)
+      setAccount(result)
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to refresh account details.")
     } finally {
@@ -280,6 +280,60 @@ export function AccountDetails() {
           </Card>
         )}
       </div>
+
+      <Card>
+        <CardHeader title="Financial Operations" />
+        <CardContent className="space-y-3">
+          <p className="text-sm text-muted-foreground">
+            Start a deposit or withdrawal for this account. The account is
+            preselected so you do not need to enter the internal Account ID.
+          </p>
+          <div className="grid gap-3 md:grid-cols-3">
+            <Button
+              onClick={() =>
+                navigate("/employee/transactions/deposits", {
+                  state: { accountId: account.account_id },
+                })
+              }
+              disabled={submitting || account.status !== "ACTIVE"}
+              className="w-full"
+            >
+              <Plus className="h-4 w-4 mr-2" />
+              Deposit
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() =>
+                navigate("/employee/transactions/withdrawals", {
+                  state: { accountId: account.account_id },
+                })
+              }
+              disabled={submitting || account.status !== "ACTIVE"}
+              className="w-full"
+            >
+              <Plus className="h-4 w-4 mr-2" rotate={180} />
+              Withdrawal
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() =>
+                navigate(`/employee/transactions?account_id=${account.account_id}`)
+              }
+              disabled={submitting}
+              className="w-full"
+            >
+              <List className="h-4 w-4 mr-2" />
+              View Transactions
+            </Button>
+          </div>
+          {account.status !== "ACTIVE" && (
+            <p className="text-xs text-muted-foreground">
+              Deposits and withdrawals require an ACTIVE account. This account
+              is currently <span className="font-medium">{account.status}</span>.
+            </p>
+          )}
+        </CardContent>
+      </Card>
 
       {/* Status change confirmation dialog */}
       <div

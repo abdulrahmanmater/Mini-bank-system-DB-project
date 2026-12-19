@@ -18,18 +18,21 @@ export interface ListCustomersParams {
 }
 
 export const customersService = {
-  list: (params: ListCustomersParams = {}) => {
+  list: async (params: ListCustomersParams = {}) => {
     const query = buildQueryString(params as Record<string, unknown>)
     const path = query
       ? `${API_PATHS.customers.list}?${query}`
       : API_PATHS.customers.list
-    return get<CustomerListResponse>(path)
+    const response = await get<{ status: string; data: CustomerListResponse }>(path)
+    return response.data
   },
 
-  get: (customerId: string) =>
-    get<{ customer: CustomerDetails }>(
+  get: async (customerId: string) => {
+    const response = await get<{ status: string; data: { customer: CustomerDetails } }>(
       API_PATHS.customers.byId(customerId),
-    ),
+    )
+    return response.data.customer
+  },
 
   approveReject: (customerId: string, body: ReviewCustomerBody) =>
     patch<{ customer: CustomerDetails }>(

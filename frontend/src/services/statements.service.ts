@@ -14,11 +14,12 @@ export interface StatementParams {
 }
 
 export const statementsService = {
-  get: (accountId: string, params: StatementParams = {}) => {
+  get: async (accountId: string, params: StatementParams = {}) => {
     const query = buildQueryString(params as Record<string, unknown>)
     const path = query
       ? `${API_PATHS.accounts.statement(accountId)}?${query}`
       : API_PATHS.accounts.statement(accountId)
-    return get<StatementResponse>(path)
+    const response = await get<{ status: string; data: StatementResponse }>(path)
+    return response.data
   },
 }

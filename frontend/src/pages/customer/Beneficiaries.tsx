@@ -396,7 +396,7 @@ export function Beneficiaries() {
           title="Saved Beneficiaries"
           description={
             beneficiaries.length === 0
-              ? "You haven't saved any beneficiaries yet. Beneficiaries are optional shortcuts; you can still transfer directly using an account number."
+              ? "You haven't saved any beneficiaries yet. Beneficiaries are optional saved conveniences for faster transfers."
               : undefined
           }
         />

@@ -11,8 +11,13 @@ import type {
 export const authService = {
   login: (data: LoginRequest) => post<LoginResponse>(API_PATHS.auth.login, data),
 
-  registerCustomer: (data: RegisterCustomerRequest) =>
-    post<RegisterCustomerResponse>(API_PATHS.auth.registerCustomer, data),
+  registerCustomer: async (data: RegisterCustomerRequest) => {
+    const response = await post<{ status: string; data: RegisterCustomerResponse }>(
+      API_PATHS.auth.registerCustomer,
+      data,
+    )
+    return response.data
+  },
 
   me: async () => {
     const response = await get<{ status: string; data: { user: User } }>(API_PATHS.auth.me)

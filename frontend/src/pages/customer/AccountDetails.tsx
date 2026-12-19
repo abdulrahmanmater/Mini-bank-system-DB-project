@@ -51,7 +51,7 @@ export function AccountDetails() {
     setNotFound(false)
     try {
       const result = await accountsService.get(account_id)
-      setAccount(result.account)
+      setAccount(result)
     } catch (err) {
       if (err instanceof Error && "status" in err && (err as { status: number }).status === 404) {
         setNotFound(true)

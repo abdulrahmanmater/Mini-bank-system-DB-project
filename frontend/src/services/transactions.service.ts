@@ -25,18 +25,21 @@ export interface ListTransactionsParams {
 }
 
 export const transactionsService = {
-  list: (params: ListTransactionsParams = {}) => {
+  list: async (params: ListTransactionsParams = {}) => {
     const query = buildQueryString(params as Record<string, unknown>)
     const path = query
       ? `${API_PATHS.transactions.list}?${query}`
       : API_PATHS.transactions.list
-    return get<TransactionListResponse>(path)
+    const response = await get<{ status: string; data: TransactionListResponse }>(path)
+    return response.data
   },
 
-  get: (transactionId: string) =>
-    get<{ transaction: TransactionDetails }>(
+  get: async (transactionId: string) => {
+    const response = await get<{ status: string; data: { transaction: TransactionDetails } }>(
       API_PATHS.transactions.byId(transactionId),
-    ),
+    )
+    return response.data.transaction
+  },
 
   transfer: (body: TransferRequest, idempotencyKey: string) =>
     post<TransferResponse>(API_PATHS.transactions.transfer, body, {

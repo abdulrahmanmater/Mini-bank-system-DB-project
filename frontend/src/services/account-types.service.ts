@@ -7,5 +7,8 @@ export interface AccountTypesResponse {
 }
 
 export const accountTypesService = {
-  list: () => get<AccountTypesResponse>(API_PATHS.accountTypes.list),
+  list: async () => {
+    const response = await get<{ status: string; data: AccountTypesResponse }>(API_PATHS.accountTypes.list)
+    return response.data
+  },
 }
